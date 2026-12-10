@@ -80,6 +80,24 @@ jobs:
           mkdir -p out
           cp portshide/vpnhide-ports.zip out/
 
+      # The release variant requires a signing config (validateSigningRelease
+      # fails without one). Upstream supplies the real key through repository
+      # secrets; this fork generates a throwaway key per build, which is fine
+      # because the APK only ever gets installed alongside a matching module on
+      # one device.
+      - name: Generate signing key
+        working-directory: lsposed
+        run: |
+          keytool -genkeypair -v -keystore release.jks -alias vpnhide \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass vpnhide -keypass vpnhide \
+            -dname "CN=vpnhide-sukisu, OU=fork, O=local, L=x, S=x, C=CN"
+          cat > keystore.properties <<EOF
+          keyAlias=vpnhide
+          password=vpnhide
+          storeFile=release.jks
+          EOF
+
       - name: Build APK
         working-directory: lsposed
         run: |
