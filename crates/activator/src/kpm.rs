@@ -752,7 +752,9 @@ fn ksu_kpm_io(fd: RawFd, control_code: u64, arg1: u64, arg2: u64) -> Result<c_lo
         user_ptr: (&raw mut kpm) as u64,
         ..Default::default()
     };
-    let rc = unsafe { libc::ioctl(fd, KSU_IOCTL_EXTENSION as libc::c_ulong, &raw mut ext) };
+    // `Ioctl` is c_int on Android aarch64 but c_ulong on Linux; the cast target
+    // has to stay inferred, so spell it as `_`.
+    let rc = unsafe { libc::ioctl(fd, KSU_IOCTL_EXTENSION as _, &raw mut ext) };
     if rc < 0 {
         return Err(format!("KSU extension ioctl failed: {}", io::Error::last_os_error()).into());
     }
