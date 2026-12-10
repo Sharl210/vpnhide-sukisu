@@ -1,279 +1,266 @@
-<p align="center">
-  <img src="assets/logo.png" width="200" alt="VPN Hide" />
-</p>
+# vpnhide-sukisu
 
-<h1 align="center">VPN Hide</h1>
+[![Build](https://github.com/Sharl210/vpnhide-sukisu/actions/workflows/sukisu-build.yml/badge.svg)](https://github.com/Sharl210/vpnhide-sukisu/actions/workflows/sukisu-build.yml)
+[![Release](https://img.shields.io/github/v/release/Sharl210/vpnhide-sukisu)](https://github.com/Sharl210/vpnhide-sukisu/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<p align="center">Скрывает активное VPN-соединение на Android от выбранных приложений.</p>
+[vpnhide](https://github.com/okhsunrog/vpnhide) 的 fork，让它在 **KernelSU / SukiSU 内建 KPM loader** 的设备上真正跑起来。
 
-<p align="center">
-  <a href="https://github.com/okhsunrog/vpnhide/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/okhsunrog/vpnhide/ci.yml?label=CI" alt="CI"></a>
-  <a href="https://github.com/okhsunrog/vpnhide/releases/latest"><img src="https://img.shields.io/github/v/release/okhsunrog/vpnhide" alt="Release"></a>
-  <a href="https://github.com/okhsunrog/vpnhide/releases"><img src="https://img.shields.io/github/downloads/okhsunrog/vpnhide/total" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
-</p>
+对选定应用隐藏 VPN 的存在。本 fork 只改适配层，不碰隐藏逻辑。
 
-<p align="center"><strong><a href="README.en.md">English version</a> · <a href="README.zh.md">中文版</a></strong></p>
+---
 
-## Чем vpnhide лучше аналогов?
+## 为什么需要这个 fork
 
-Существующие модули, такие как [NoVPNDetect](https://bitbucket.org/yuri-project/novpndetect) и [NoVPNDetect Enhanced](https://github.com/BlueCat300/NoVPNDetectEnhanced), покрывают только **Java API** обнаружение и хукают **внутри процесса** целевого приложения через Xposed. У этого подхода две критические проблемы:
+上游 v1.3.1 只认两种 KernelPatch 运行时：
 
-1. **Обнаружение anti-tamper защитой** — любое приложение с проверкой инъекций в память обнаруживает хуки Xposed и отказывается работать. Автор NoVPNDetect Enhanced прямо пишет: *«Модуль не будет работать если у подключаемого приложения есть защита от LSPosed, проверка на инъекции в память. Например MirPay, Т-Банк.»*
-2. **Нет нативного покрытия** — приложения, использующие C/C++ код, кроссплатформенные фреймворки (Flutter, React Native) или прямые системные вызовы, могут обнаружить VPN через `ioctl`, `getifaddrs`, netlink-сокеты и `/proc/net/*`. Java-хуки эти векторы полностью пропускают.
+| 运行时 | 上游的探测方式 |
+| --- | --- |
+| KPatch-Next | `/data/adb/modules/KPatch-Next/bin/kpatch` |
+| APatch / FolkPatch | `/data/adb/ap` + superkey |
 
-vpnhide решает обе проблемы многослойной архитектурой:
+SukiSU 把 KPM 支持**编进内核**，用 `ksud kpm` 管理模块，**从不安装 `kpatch` 这个二进制**。于是上游的探测全部落空：
 
-**Уровень 1 — Java API (модуль lsposed):** хукает `system_server`, а не целевое приложение. `NetworkCapabilities`, `NetworkInfo` и `LinkProperties` фильтруются на уровне Binder *до того*, как данные попадут в процесс приложения. Приложение получает чистые данные через IPC — никаких инъекций в его процесс, нечего обнаруживать. Этот же модуль скрывает выбранные приложения от приложений-наблюдателей на уровне `PackageManager` (роль Apps).
+```
+/data/adb/vpnhide_kpm/load_status:
+  loaded=0
+  reason=activation_failed
+  detail=kpatch CLI not found
+```
 
-**Уровень 2 — нативный (kmod, встроенный в ядро, KPM или Zygisk):** покрывает нативные пути обнаружения. Активным должен быть ровно один Native-бэкенд:
-- **kmod** (рекомендуется для поддерживаемых GKI-ядер) — хуки `kprobe`/`kretprobe` на уровне ядра. Фильтрует `ioctl`, `getifaddrs`/netlink-дампы интерфейсов, адресов, маршрутов и policy rules, а также отклоняет `SO_BINDTODEVICE` / `SO_BINDTOIFINDEX` для скрытых интерфейсов до изменения состояния сокета. Нулевой след в процессе приложения: никаких инъекций библиотек, нечего обнаруживать.
-- **KPM** — KernelPatch Module с теми же 11 логическими kernel-хуками, но без привязки к GKI-варианту `.ko`. Полезен для старых/non-GKI ядер 4.9 / 4.14 / 4.19 / 5.4 и ситуаций, где `.ko` не может загрузиться. Требует KernelPatch runtime: APatch или KPatch-Next-Module.
-- **Zygisk** — запасной вариант, если kernel-level backend поставить нельзя. Inline-хуки `libc.so`, включая best-effort фильтрацию `setsockopt`, работают внутри процесса приложения и обходятся прямыми системными вызовами, поэтому банковские и anti-fraud приложения могут их обнаруживать. Для таких приложений лучше оставлять Native выключенным и полагаться на Java-уровень.
+App 概览页据此显示「内核尚未通过 KernelPatch 运行时打补丁」——可 `ksud kpm list` 里模块明明在跑，11 个内核 hook 全部装上了。
 
-**Уровень 3 — модуль скрытия портов (portshide):** отдельный Magisk-модуль. Через iptables блокирует выбранным приложениям доступ к `127.0.0.1` / `::1`, чтобы они не могли обнаружить локально запущенный VPN / proxy-демон по открытому порту (роль Ports).
+**这不是加载失败，是探测失败。**
 
-Процесс целевого приложения полностью нетронут при использовании LSPosed + kernel-level Native-бэкенда (kmod или KPM) — ни Xposed, ни inline-хуков, ни модифицированных регионов памяти. Благодаря этому vpnhide работает с банковскими и государственными приложениями, которые активно обнаруживают и блокируют модули на основе Xposed.
+## 修了什么
 
-## Что именно скрывает vpnhide
+### 一、运行时探测
 
-vpnhide скрывает от выбранных приложений три вещи — всё настраивается пер-апп через четыре роли **J / N / A / P** (Java, Native, Apps, Ports):
+`crates/activator/src/kpm.rs`
 
-1. **Скрытие интерфейса** — главная задача. Убирает VPN-интерфейсы и маршруты из нативных API (`ioctl`, `getifaddrs`, netlink, `/proc/net/*`, `NetworkInterface`), не позволяет привязать сокет к скрытому интерфейсу и очищает Java API (`NetworkCapabilities`, `NetworkInfo`, `LinkProperties`). Его дают две роли сразу — **Java (J)** и **Native (N)**, они включаются независимо.
-2. **Скрытие портов** — блокирует доступ к localhost для выбранных приложений, чтобы они не могли обнаружить Clash, sing-box, V2Ray, Happ и подобные инструменты через проверку локальных портов (роль **Ports (P)**).
-3. **Скрытие приложений** — позволяет скрыть выбранные установленные приложения от выбранных приложений-наблюдателей. Полезно против проверок package visibility, например когда приложение пытается определить, установлен ли на устройстве VPN или proxy-клиент (роль **Apps (A)**).
+`KpmClient` 增加第三个变体 `KsuBuiltin`，走 **KernelSU 自己的 extension ioctl**：
 
-## Какие модули нужны?
+```c
+ioctl(fd, _IOC(RW, 'K', 300, 32),
+      &ksu_extension_cmd{ id = 0 /* KPM */, op = 3 /* IO */,
+                          api_version = 2, user_ptr = &ksu_kpm_cmd });
+```
 
-Всегда нужно **приложение VPN Hide** (`vpnhide.apk`) + LSPosed/Vector для Java-уровня + ровно один Native-бэкенд для нативного скрытия. Дополнительно приложение может использовать необязательный Ports-модуль для блокировки localhost-портов:
+**不是 `syscall(45)`。** 那是 KernelPatch 的 null-key supercall，KernelSU 不用它。设备符号表能直接看出来：
 
-- **`kmod`** (стабильный вариант по умолчанию) — полностью out-of-process, невидим для anti-tamper. Требуется поддерживаемое GKI-ядро: 5.10, 5.15, 6.1, 6.6 или 6.12.
-- **`KPM`** — kernel-level backend для 4.9 / 4.14 / 4.19 / 5.4 и других случаев, где `.ko` не подходит. Нужен APatch или KPatch-Next-Module.
-- **`Zygisk`** — fallback, если kmod/KPM недоступны или вы не хотите ставить KernelPatch runtime.
-- **`portshide`** (необязательно) — установите, если хотите блокировать выбранным приложениям доступ к localhost-портам.
+```
+ksu_supercall_handle_ioctl
+ksu_supercalls_exit
+```
 
-Не ставьте несколько Native-бэкендов одновременно. Если они всё же установлены, приложение выбирает активный по приоритету: kmod, затем встроенный в ядро, затем KPM, затем Zygisk; лишние модули лучше удалить.
+没有任何 `kp_*` / `kf_*` 符号。
 
-См. [Установка](#установка) для пошаговой инструкции.
+驱动的 fd 按 `ksud` 的方式取：扫 `/proc/self/fd` 找 `anon_inode:[ksu_driver]` 或 `anon_inode:[ksu_driver_su]`；找不到就调 `reboot(0xDEADBEEF, 0xCAFEBABE, 0, &fd)` 让驱动给一个。
 
-## Установка
+| op | 值 | 参数 |
+| --- | --- | --- |
+| `LOAD` | 1 | `arg1`=path, `arg2`=args（**没有 name 参数**） |
+| `NUM` | 3 | 无 |
+| `LIST` | 4 | `(buf, len)` |
+| `INFO` | 5 | `(name, buf)` |
+| `CONTROL` | 6 | `(name, argv)` |
+| `CONTROL_OUT` | 11 | `(name, ksu_kpm_control_out_cmd*)` |
 
-Скачайте последний релиз из [Releases](https://github.com/okhsunrog/vpnhide/releases).
+`detect_outcome()` 的探测顺序也改了：**先找驱动 fd，再找 `kpatch` CLI**。上游顺序相反，健康的 KernelSU 设备会先撞上 `kpatch CLI not found`。
 
-Коротко — приложение на вкладке **«Обзор»** проведёт вас по шагам и подскажет, какой модуль ставить. Полные инструкции — во встроенном руководстве (ссылки ниже открываются и на GitHub, и в самом приложении).
+返回值语义：**ctl0 的 READ 返回的是回复字节数，不是状态码**，所以正数 rc 是成功；只有负数才是错误。写配置则相反（`rc == 0` 成功）。
 
-1. **Приложение + LSPosed.** Установите `vpnhide.apk`, включите модуль **VPN Hide** в LSPosed, добавьте **«System Framework»** в его scope и перезагрузитесь. → [Первая установка](docs/help/ru/first-install.md)
-2. **Один Native-бэкенд.** «Обзор» определит ядро и назовёт файл — kmod, KPM или Zygisk. Установите его через root-менеджер и перезагрузитесь. Если вы собираете ядро сами, есть четвёртый вариант — [встроенный в ядро бэкенд](builtin/README.md) с модулем-компаньоном. → [Какой Native-бэкенд выбрать](docs/help/ru/choosing-native.md) · [kmod](docs/help/ru/kmod-install.md) · [KPM](docs/help/ru/kpm-install.md) · [Zygisk](docs/help/ru/zygisk-install.md)
-3. **Необязательно — Ports.** Для блокировки localhost-портов установите `vpnhide-ports.zip`. → [Скрыть localhost-порты](docs/help/ru/ports.md)
-4. **Настройте скрытие.** На вкладке **«Скрытие»** дайте роли **J / N / A / P** приложениям, от которых прячете VPN (банк, госуслуги), — не самому VPN-клиенту. → [Настроить скрытие](docs/help/ru/configure-hiding.md)
-5. **После Save остановите приложение-цель** (force-stop) и откройте его заново: хуки Zygisk ставятся при старте процесса, а остальные слои применяются сразу, но приложение могло закешировать старый ответ. Перезагрузка нужна только при установке или обновлении модулей. → [Когда применяются изменения](docs/help/ru/saving-applying.md)
+### 二、安装注册
 
-Полное офлайн-руководство встроено в приложение (**Настройки → Помощь и руководство**) и лежит в репозитории: [docs/help/ru](docs/help/ru/) — установка, настройка, диагностика, обновление и удаление, ограничения.
+`kmod/kpm/module/customize.sh`
 
-<details>
-<summary><b>Настройка через командную строку (для продвинутых)</b></summary>
+上游只把文件拷进模块目录，**不碰 `/data/adb/kpm/manifest.json`**。KPatch-Next 自己扫目录，所以没问题；SukiSU 只加载 manifest 里登记过的——刷完 zip 重启，模块永远不会被加载。
 
-Пользовательская конфигурация хранится в `/data/system/vpnhide_config.json`. Отредактируйте JSON и запустите activator установленного модуля:
+修复是加一步：
 
 ```sh
-su -c /data/adb/modules/vpnhide_kmod/activator
-su -c /data/adb/modules/vpnhide_kpm/activator
-su -c /data/adb/modules/vpnhide_zygisk/activator
-su -c /data/adb/modules/vpnhide_ports/activator
+KSUD="/data/adb/ksud"
+if [ -x "$KSUD" ]; then
+    "$KSUD" kpm install "$MODPATH/vpnhide.kpm" >/dev/null 2>&1
+fi
 ```
 
-Запускайте только activator тех модулей, которые действительно установлены. LSPosed читает JSON напрямую из `system_server`, отдельный activator для него не нужен. Старые `targets.txt` в `/data/adb/vpnhide_*` — это конфиг версий до 1.0. Пользовательской настройкой они больше не являются: приложение один раз переносит их в JSON и удаляет.
+判据用 `$KSUD` 这个二进制在不在，而不是 `/data/adb/kpm` 目录在不在——后者可能是旧运行时留下的残骸，据此判定「已注册」会得到假阳性。
 
-</details>
+## 真机实测
 
-<details>
-<summary><b>Ручной подбор GKI (если хотите выбрать файл kmod самостоятельно)</b></summary>
+`ksuprobe.c`（静态编译，root 下直接跑）验证了整套 ABI：
 
-1. На телефоне откройте **Настройки → О телефоне** и найдите строку **Версия ядра**. Она выглядит примерно так: `6.1.75-android14-11-g...`
-2. Вам нужны две части из этой строки: версия ядра (`6.1`) и поколение android (`android14`). Вместе они образуют ваше поколение GKI: `android14-6.1`
-3. Скачайте соответствующий файл из релиза: `vpnhide-kmod-android14-6.1.zip`
-
-Также можно выполнить `adb shell uname -r` через ADB, чтобы увидеть строку версии ядра.
-
-> **Важно:** `android14` в строке ядра — это НЕ версия Android, а поколение ядра. Например, все Pixel с 6 по 9a используют ядро `android14-6.1` вне зависимости от того, стоит ли на них Android 14 или 15.
-
-</details>
-
-## Скриншоты
-
-| Обзор — VPN скрыт | Скрытие — единый список | Как это работает |
-|:-:|:-:|:-:|
-| <img src="assets/screenshots/dashboard-hidden.png" width="250"> | <img src="assets/screenshots/hiding-list.png" width="250"> | <img src="assets/screenshots/hiding-help.png" width="250"> |
-
-| Статистика | Разбор по хукам | Выбор хуков для приложения |
-|:-:|:-:|:-:|
-| <img src="assets/screenshots/statistics.png" width="250"> | <img src="assets/screenshots/statistics-breakdown.png" width="250"> | <img src="assets/screenshots/hook-picker.png" width="250"> |
-
-| Диагностика | Настройки | Сообщество |
-|:-:|:-:|:-:|
-| <img src="assets/screenshots/diagnostics-native.png" width="250"> | <img src="assets/screenshots/settings.png" width="250"> | <img src="assets/screenshots/community.png" width="250"> |
-
-## Проверка
-
-В приложении есть встроенная система диагностики, которая автоматически обнаруживает большинство проблем с настройкой.
-
-**Обзор** (запускается при каждом открытии приложения):
-- Статус модулей и бэкендов (установлен, активен, версия, количество целей)
-- Валидация конфигурации LSPosed — читает базу данных LSPosed и проверяет, что VPN Hide включён, System Framework в scope, и нет лишних приложений в scope (частая ошибка при настройке)
-- Обнаружение несоответствия версий — сравнивает версии установленных модулей с версией приложения и подсказывает, что именно нужно обновить
-- Рекомендация Native-бэкенда — определяет ядро устройства и подбирает нужный файл kmod, KPM или Zygisk
-- Проверка скрытия в реальном времени (при активном VPN) — выполняет 13 нативных и 12 Java API проверок, чтобы убедиться, что VPN действительно скрыт
-
-Все обнаруженные проблемы показываются в виде карточек с конкретными инструкциями по исправлению.
-
-**Статистика** — счётчики перехватов по каждому приложению: какие приложения и какими методами проверяют VPN.
-
-**Настройки → Диагностика** — детальная разбивка по каждой проверке с индивидуальными результатами PASS/FAIL по всем 25 проверкам. Полезна для отладки, когда «Обзор» показывает неполное скрытие.
-
-## Компоненты
-
-| Директория | Что | Как |
-|---|---|---|
-| **[builtin/](builtin/)** | Встроенный в ядро бэкенд (C) + модуль-компаньон | Тот же драйвер, что `.ko`, но вкомпилированный в ядро (`CONFIG_VPNHIDE=y`) — для ядер, где `.ko` не загрузить: интегрированные модули, нет kprobes, LTO. `scripts/integrate.py` вносит его в дерево ядра, компаньон несёт только активатор. |
-| **[kmod/](kmod/)** | Модуль ядра `.ko` + KPM backend (C) | Два kernel-level Native-бэкенда: стабильный GKI `.ko` на `kretprobe` и KPM на KernelPatch inline hooks. Оба дают нулевой след в процессе приложения; активным должен быть только один. ([подробнее](kmod/README.md), [KPM](kmod/kpm/README.md)) |
-| **[lsposed/](lsposed/)** | LSPosed-модуль + приложение (Kotlin + Rust) | Хуки `writeToParcel` в `system_server` для per-UID фильтрации Binder. APK предоставляет обзорную панель (статус модулей, проверка версий, валидация конфигурации LSPosed, рекомендации по установке), вкладку «Скрытие» для ролей Java / Native / Apps / Ports и диагностику. ([подробнее](lsposed/README.md)) |
-| **[portshide/](portshide/)** | Модуль скрытия портов (Shell + iptables) | Блокирует выбранным приложениям доступ к `127.0.0.1` / `::1`, скрывая локально запущенные VPN / proxy-демоны от проверок localhost-портов. ([подробнее](portshide/README.md)) |
-| **[zygisk/](zygisk/)** | Zygisk-модуль (Rust) | Inline-хуки `libc.so` в процессе приложения. Fallback, когда kernel-level backend недоступен. ([подробнее](zygisk/README.md)) |
-
-## Покрытие обнаружения
-
-| # | Вектор обнаружения | SELinux | kmod | KPM | Zygisk | LSPosed |
-|---|---|---|---|---|---|---|
-| 1 | `ioctl(SIOCGIFFLAGS)` на tun0 | | x | x | x | |
-| 2 | `ioctl(SIOCGIFNAME)` разрешение индекса в имя | | x | x | x | |
-| 3 | `ioctl(SIOCGIFMTU)` фингерпринтинг MTU | | x | x | x | |
-| 4 | `ioctl(SIOCGIFCONF)` перечисление интерфейсов | | x | x | x | |
-| 5 | Все остальные `SIOCGIF*` (INDEX, HWADDR, ADDR и т.д.) | | x | x | x | |
-| 6 | `getifaddrs()` (использует netlink внутри) | | x | x | x | |
-| 7 | netlink `RTM_GETLINK` дамп | | x | x | x | |
-| 8 | netlink `RTM_GETADDR` дамп (IPv4 + IPv6) | | x | x | x | |
-| 9 | netlink `RTM_GETROUTE` дамп | | x | x | x | |
-| 10 | netlink `RTM_GETRULE` (policy rules) | | x | x | | |
-| 11 | Публичный `/32` или `/128` host-route к VPN-серверу | | x | x | | |
-| 12 | `SO_BINDTODEVICE` / `SO_BINDTOIFINDEX` | | x | x | libc | |
-| 13 | `/proc/net/route` | блок. | x | x | x | |
-| 14 | `/proc/net/ipv6_route` | блок. | x | x | x | |
-| 15 | `/proc/net/if_inet6` | блок. | | | x | |
-| 16 | `/proc/net/tcp`, `tcp6` | блок. | | | x | |
-| 17 | `/proc/net/udp`, `udp6` | блок. | | | | |
-| 18 | `/proc/net/dev` | блок. | | | | |
-| 19 | `/proc/net/fib_trie` | блок. | | | | |
-| 20 | `/sys/class/net/tun0/` и `/proc/sys/net/*/{conf,neigh}/tun0` | блок. | опц. | | | |
-| 21 | `NetworkCapabilities` (hasTransport, NOT_VPN, transportInfo) | | | | | x |
-| 22 | `NetworkInfo` (getType, getTypeName) | | | | | x |
-| 23 | `ConnectivityManager.getActiveNetwork()` | | | | | x |
-| 24 | `ConnectivityManager.getAllNetworks()` + VPN-сканирование | | | | | x |
-| 25 | `LinkProperties` (interfaceName) | | | | | x |
-| 26 | `LinkProperties` (маршруты через VPN-интерфейсы) | | | | | x |
-| 27 | `NetworkInterface.getNetworkInterfaces()` | | x | x | x | |
-| 28 | `/proc/net/route` через Java `FileInputStream` | блок. | x | x | x | |
-
-**блок.** = на сток-enforcing сборках (Android 10+) SELinux обычно запрещает обычным приложениям доступ к этому файлу `/proc/net/*` / `/sys`. Но политика SELinux настроена **по-разному на разных устройствах и прошивках** (OEM- и кастомные ROM, `permissive`-сборки), поэтому защитой vpnhide следует считать только явно указанное в таблице покрытие.
-
-**libc** = best-effort покрытие Zygisk: прямой системный вызов обходит inline-хук.
-
-**опц.** = скрытие файловых путей в `.ko` по умолчанию выключено. Включите его
-в настройках и перезагрузите устройство; в выключенном состоянии глобальные
-VFS-хуки вообще не устанавливаются.
-
-Важно: `ioctl` и netlink-дампы доступны обычному приложению без помощи SELinux; на Linux 5.7+ это относится и к первой привязке сокета к интерфейсу. Именно через netlink детекторы вроде RKNHardering обходят блокировку `/proc/net/route` (см. [issue #86](https://github.com/okhsunrog/vpnhide/issues/86)). Kernel-level варианты (kmod/KPM) закрывают отмеченные в таблице нативные пути без следа в процессе. Zygisk закрывает только вызовы, проходящие через libc; прямой raw syscall обходит его хуки. На более старых ядрах привязку непривилегированного сокета отклоняет само ядро. Остальное либо часто блокируется SELinux на стоке (но это зависит от устройства), либо идёт через Java API и покрывается LSPosed.
-
-KPM реализует те же 11 логических kernel-хуков, что и `.ko`, но отдельные различия ABI и поведения на старых ядрах перечислены в полной карте векторов.
-
-Полная карта векторов — с разбивкой по слоям, нюансами SELinux и известными пробелами — в [docs/detection-vectors.md](docs/detection-vectors.md).
-
-## Сборка из исходников
-
-- **kmod**: `./kmod/build.py --kmi android14-6.1` (или `--all`) — авто-запускает DDK-контейнер через podman/docker. Подробнее: [kmod/BUILDING.md](kmod/BUILDING.md).
-- **KPM**: `python3 kmod/kpm/build.py` — собирает универсальный `vpnhide-kpm.zip` через KernelPatch submodule. Подробнее: [kmod/kpm/README.md](kmod/kpm/README.md).
-- **zygisk**: `cd zygisk && ./build.py` (Rust + NDK + cargo-ndk)
-- **lsposed**: `cd lsposed && ./gradlew assembleDebug` (JDK 17 + Rust + NDK + cargo-ndk). Обычный debug APK остаётся debuggable, но проходит R8/shrink, чтобы не раздувать Xposed-модуль при установке и agent smoke-тестах. Для старой unminified debug-сборки используйте `./gradlew assembleRawDebug`.
-
-### Заметки для контрибьюторов, застрявших на Windows
-
-Если вы используете Windows, при сборке некоторых подпроектов возникают определенные неудобства.
-
-**lsposed**: отлично собирается в Android Studio.
-
-**portshide**: `cd .\portshide\; python .\build-zip.py` выполняется без проблем.
-
-Для kmod и zygisk вам (к сожалению) потребуется установить [Docker for Windows](https://docs.docker.com/desktop/setup/install/windows-install/).
-
-**kmod**: `python .\kmod\build.py --kmi android14-6.1` — скрипт сам подберёт docker и поднимет образ `ddk-min` (тот же, что в CI).
-
-**KPM**: собирайте из Linux или WSL. Скрипт ожидает POSIX-инструменты, `make`/`clang`, KernelPatch submodule и Android NDK; нативная сборка на Windows сейчас не документирована.
-
-**zygisk**:
-```powershell
-docker run --rm -it -v "${PWD}:/workspace" -v "vpnhide_cargo_cache:/usr/local/cargo/registry" -w /workspace ghcr.io/okhsunrog/vpnhide/ci:latest bash -c 'cd zygisk && python3 ./build.py'
 ```
-Причина, по которой `zygisk` нельзя собрать напрямую, заключается в том, что исходный код зависимости `zygisk-api` содержит файл с именем `aux.rs`. Cargo использует `libgit2` для работы с git, в котором есть защита, запрещающая создавать файлы, _содержащие_ зарезервированные слова Windows. Вы получите ошибку: `cannot checkout to invalid path 'src/aux.rs'; class=Checkout (20)`. [Сообщают](https://superuser.com/a/1929659), что после какого-то обновления стало возможным создавать файлы, содержащие зарезервированные слова, **с** расширением, но, похоже, в `libgit2` это поведение не было изменено.
+== fd discovery ==
+  inherited fd: -1
+  install-fallback fd: 3 (errno=-)
 
-## Проверено на
+== KPM NUM ==       rc=4
+== KPM LIST ==      rc=36  list=[vpnhide @nixiang AppPrivacy PathHide]
+== KPM INFO ==      rc=0   name=vpnhide  load_source=file
 
-- [RKNHardering](https://github.com/xtclovver/RKNHardering/) — все векторы обнаружения чисты
-- [YourVPNDead](https://github.com/loop-uh/yourvpndead) — все векторы обнаружения чисты
+== ctl0 status via CONTROL_OUT ==
+  rc=68
+  vpnhide 1 status
+  backend 0x1
+  kver 0x60c45
+  hooks 0x20003ff
+  error 0x0
+```
 
-Оба реализуют официальную методику обнаружения VPN/прокси Минцифры РФ ([источник](https://t.me/ruitunion/893)).
+`rc=68` 是回复字节数，`hooks 0x20003ff` 表示 11 个内核 hook 全部装上，`error 0x0` 表示模块内部无故障。
 
-## Раздельное туннелирование (split tunneling)
+## 装什么
 
-Корректно работает с конфигурациями VPN с раздельным туннелированием: затрагиваются только приложения из списка целей.
+三个文件，其余一律不装：
 
-Настоятельно рекомендуется использовать split tunneling в паре с VPN Hide. VPN Hide прячет VPN на устройстве, но не может изменить то, что видит сервер: если приложение идёт через туннель, сервис видит выходной IP VPN-сервера и может отказать по нему. Поэтому приложения, которым туннель не нужен (банки, госуслуги, платёжные сервисы), лучше исключить из туннеля в настройках VPN-клиента — тогда они видят настоящий IP и никаких следов VPN. Подробнее: [Напрямую или через туннель](docs/help/ru/split-tunneling.md).
+```
+vpnhide.apk          控制面板,必须
+vpnhide-kpm.zip      原生层(KPM),安装时自动注册
+vpnhide-ports.zip    端口隐藏(iptables)
+```
 
-Приложения-детекторы, сравнивающие публичный IP устройства с внешними чекерами, лучше оставлять вне туннеля — их трафик должен выходить через оператора, а не через VPN.
+### 为什么不装 `vpnhide-kmod-*.zip`
 
-## Модель угроз
+不是偏好,是数据:
 
-Подробная [модель угроз](docs/threat-model.md): возможности атакующего приложения, доверенные компоненты, границы защиты и ограничения диагностики.
+```
+上游 .ko vermagic:  6.12.76-4k-gae4e2f4f997e-dirty SMP preempt mod_unload modversions aarch64
+测试机内核 vermagic: 6.12.69-android16-6-g5fd39602326e-ab16372235-4k
+```
 
-vpnhide скрывает активный VPN от конкретных приложений. Он НЕ предназначен для:
-- Скрытия root или кастомной прошивки
-- Обхода Play Integrity
-- Обмана серверной детекции (утечки DNS, чёрные списки IP, фингерпринтинг латентности/TLS)
+版本号就差（76 vs 69），行尾的 `modversions` 也是额外要求。`CONFIG_MODULE_FORCE_LOAD` 没开时 vermagic 校验无法跳过，`insmod` 直接 `Exec format error`。
 
-## Известные ограничения
+而且 `.ko` 和 KPM **包装同一批内核函数，同时存在会冻结设备**。本仓库因此不提供 kmod 与 builtin 产物。
 
-- `kmod` требует поддерживаемое GKI-ядро с `CONFIG_KPROBES=y` (стандарт на устройствах Android 12+)
-- KPM требует KernelPatch runtime (APatch или KPatch-Next-Module); не ставьте KPM одновременно с `.ko`
-- `lsposed` требует LSPosed, LSPosed-Next или Vector
-- `zygisk` собирается под arm64-v8a и armeabi-v7a (внедрение в 32-битные процессы); kernel-бэкенды — только arm64
-- Прямые системные вызовы `svc #0` обходят хуки libc в Zygisk — для этого нужен kernel-level backend (kmod или KPM)
-- Серверная детекция неисправима на стороне клиента — используйте раздельное туннелирование
+### 为什么不装 `vpnhide-zygisk.zip`
 
-## Поддержать проект
+它在目标进程内做 libc inline hook。有内核级后端时不需要它，而那种痕迹正是本项目要避免的。
 
-vpnhide бесплатный, без рекламы и телеметрии. Платных функций не будет — донат ничего не открывает.
+## 安装
 
-Тот же список есть в приложении: **Настройки → Поддержать проект**, там адреса копируются по тапу.
+1. 装 `vpnhide.apk`
+2. 把 `vpnhide-kpm.zip` 和 `vpnhide-ports.zip` 一起装进 KernelSU / Magisk
+3. LSPosed 里启用 **VPN Hide**，scope **只勾 System Framework**
+4. 重启
 
-**Boosty** — оплата картой, разово или подпиской: <https://boosty.to/okhsunrog/donate>
+第 3 步最容易做错：把目标 App 加进 scope，等于主动往它进程里插 hook，上游「Java 钩子挂在 system_server」的架构优势就没了。
 
-| Монета | Сеть | Адрес |
-| --- | --- | --- |
-| USDT | Tron (TRC20) | `TMskx2wKmPg11VYvHoS93vUQGm7yhcetUU` |
-| BTC | Bitcoin | `bc1pmt9u6nux4x7n86zknwdgt9v02lah2tu6d983ak2prc5cwt8hsetq82ganh` |
-| GRAM | The Open Network | `UQADYTtMBQdZvmNNEX02R9sACpdnXKlPV8RbuFrxo7JFBRGS` |
-| LTC | Litecoin | `MBLKJfPNANH3U41UPJFtha7EPJGdbiW5dZ` |
+## 验收
 
-## Лицензия
+```sh
+# 模块已加载
+/data/adb/ksud kpm list | grep vpnhide
 
-MIT. См. [LICENSE](LICENSE).
+# 11 个内核 hook 全部装上
+dmesg | grep 'vpnhide: KPM hooks installed'
+# 期望: mask=0x20003ff filesystem_hiding=0 err=0
 
-Модуль ядра объявляет `MODULE_LICENSE("GPL")`, как требуется ядром Linux для разрешения символов `EXPORT_SYMBOL_GPL` во время выполнения.
+# 本 fork 的修复生效:不再报 kpatch CLI not found
+cat /data/adb/vpnhide_kpm/load_status
+# 期望: loaded=1
+```
 
-## Star History
+App 概览页的「原生后端」应显示**已启用**，不再是橙点。
 
-<a href="https://www.star-history.com/?type=date&repos=okhsunrog%2Fvpnhide">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=okhsunrog/vpnhide&type=date&theme=dark&legend=top-left&sealed_token=L6VLoQFGmusCfaI01irFbE2MJWoOX9V4Z66YMzG6z0vD-xjku8IZX4jnDHFYeAjjEne48AgxfoSExLa90tYlqeYq7E32T0DGbdKrR8UTyp0zVCfDeKGdCIku_20sKVi9WBuO4aqa3nBKDnKepezie3AC67kmr-2mazo76SIUyXWpRp8Lb038KZtafha8" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=okhsunrog/vpnhide&type=date&legend=top-left&sealed_token=L6VLoQFGmusCfaI01irFbE2MJWoOX9V4Z66YMzG6z0vD-xjku8IZX4jnDHFYeAjjEne48AgxfoSExLa90tYlqeYq7E32T0DGbdKrR8UTyp0zVCfDeKGdCIku_20sKVi9WBuO4aqa3nBKDnKepezie3AC67kmr-2mazo76SIUyXWpRp8Lb038KZtafha8" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=okhsunrog/vpnhide&type=date&legend=top-left&sealed_token=L6VLoQFGmusCfaI01irFbE2MJWoOX9V4Z66YMzG6z0vD-xjku8IZX4jnDHFYeAjjEne48AgxfoSExLa90tYlqeYq7E32T0DGbdKrR8UTyp0zVCfDeKGdCIku_20sKVi9WBuO4aqa3nBKDnKepezie3AC67kmr-2mazo76SIUyXWpRp8Lb038KZtafha8" />
-  </picture>
-</a>
+## 构建
+
+CI 只用 `.github/workflows/sukisu-build.yml`，推 `v*` tag 触发 Release。
+
+本地构建需要 x86_64 宿主的 NDK（NDK 自带的 clang 是 x86_64 二进制，ARM64 上跑不了，所以手机上装不了）：
+
+```sh
+python3 kmod/kpm/build.py --out out/vpnhide-kpm.zip
+python3 portshide/build-zip.py
+cd lsposed && ./gradlew assembleRelease
+```
+
+**交叉验证必须针对 CI 的真实目标**，只看宿主平台会漏掉架构差异：
+
+```sh
+cargo check -p vpnhide_activator --target aarch64-linux-android
+cargo check -p vpnhide_activator --target armv7-linux-androideabi
+```
+
+## 签名
+
+本仓库提交了 `lsposed/release.jks` 和 `lsposed/keystore.properties`，所有 release 用同一张证书签名，保证可以直接覆盖升级（换密钥就得卸载重装，模块状态和目标列表全丢）。
+
+这是自签名测试密钥，除本 App 自己的身份外没有价值。
+
+## 已知上限
+
+这些是上游 `docs/limits.md` 和 `README` 自己承认的缺口，不由本 fork 引入：
+
+- `/proc/net/dev`、`/proc/net/udp`、`/proc/net/fib_trie` 内核层没 hook，依赖 SELinux 挡住普通 App
+- 32 位 compat 进程的 `SIOCGIFCONF` 不收
+- **服务端能看见出口 IP、DNS、RTT** —— 唯一解法是在 Clash/v2rayNG 里做分流，把目标 App 排除出隧道
+- 检测不到 root、Zygisk provider、bootloader 状态
+
+## 与上游同步
+
+改动集中在两个文件，重放成本低：
+
+```sh
+git remote add upstream https://github.com/okhsunrog/vpnhide.git
+git fetch upstream --tags
+git checkout -b sync upstream/main
+git cherry-pick <本仓库的适配提交>
+```
+
+`KpmClient` 的每个 `match` 都是穷尽式的，新增落点编译器会直接报 `non-exhaustive patterns`，漏不掉——这就是改动自带的检查清单。
+
+详见 [MAINTENANCE.sukisu.md](MAINTENANCE.sukisu.md)，里面有完整的 ABI 记录、返回值语义和排障顺序。
+
+---
+
+## 致谢
+
+### 上游项目
+
+**[okhsunrog/vpnhide](https://github.com/okhsunrog/vpnhide)** — 本 fork 的全部隐藏逻辑都来自这里。原作者 okhsunrog 做了一件我认为是整个方案里最关键的事：
+
+**把 Java 钩子挂在 `system_server` 而不是目标 App 进程里。** 数据在 Binder 层、进入目标进程之前就被过滤干净，所以防篡改检测找不到任何注入痕迹。同类模块（NoVPNDetect 等）在目标进程内挂 Xposed，遇到银行类 App 的注入检测就全部失效。这个架构决定比任何单点技巧都重要。
+
+另外几个设计也值得记一笔：`data/interfaces.toml` 作为接口名匹配的单一真源、代码生成四种语言的匹配器并有 CI 校验；hook id 表 append-only，老版本 stats 不会被新版本误读；自带的 25 项诊断把「我以为生效了」变成可测量的东西。
+
+- 仓库：<https://github.com/okhsunrog/vpnhide>
+- 许可：MIT
+- 本 fork 基线：tag [`v1.3.1`](https://github.com/okhsunrog/vpnhide/releases/tag/v1.3.1)（commit `de336b6`）
+
+### KernelSU / SukiSU
+
+**[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)**（原 SukiSU-Ultra）— KernelSU 的分支，把 KPM 支持编进了内核。本 fork 的 ABI 适配完全依据它的 `uapi/extension.h` 和 `userspace/ksud/src/kcalls.rs`。
+
+适配过程中用到的具体细节：`KSU_IOCTL_EXTENSION` 的编码、`ksu_extension_cmd` / `ksu_kpm_cmd` 的结构、驱动 fd 的两种获取路径。
+
+- 仓库：<https://github.com/SukiSU-Nova/SukiSU-Nova>
+
+**[KernelSU](https://github.com/tiann/KernelSU)** — 上游，tiann 的作品。
+
+### KernelPatch
+
+**[bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)** — KPM 模块机制的实现方。`.kpm` 的 section 布局、`KPM_INIT`/`KPM_CTL0`/`KPM_EXIT` 宏、hook 框架（`hook_wrap*` / `fp_hook_wrap*`）都出自这里，本 fork 的 KPM 部分完全依赖它。
+
+- 仓库：<https://github.com/bmax121/KernelPatch>
+
+**[KPatch-Next](https://github.com/KernelSU-Next/KPatch-Next-Module)** — 上游支持的另一条运行时路径，提供 `kpatch` CLI。本 fork 没改这条路径，只把它排在 KernelSU 检测之后。
+
+### LSPosed
+
+**[LSPosed](https://github.com/LSPosed/LSPosed)** — Java 层钩子依赖的框架。
+
+### 验证工具
+
+**[RKNHardering](https://github.com/xtclovver/RKNHardering)** — 12 项并行探针的检测器，用来交叉验收隐藏效果。上游声称全部干净，建议自己跑一遍再判断。
+
+### 其他
+
+本 fork 的 KPM 侧代码形态参考了 **[SukiSU-Nova/SukiSU_KernelPatch_patch](https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch)** 的 `kpms/path-hide`，那是同一个人在同一个生态里的另一个模块。
+
+---
+
+## 许可
+
+MIT，与上游一致。原始代码版权归 okhsunrog；本 fork 只添加 KernelSU/SukiSU 适配层。

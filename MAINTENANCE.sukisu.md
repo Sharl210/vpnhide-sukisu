@@ -16,7 +16,9 @@
 
 ## 改动清单
 
-**唯一被修改的文件**：`crates/activator/src/kpm.rs`
+本 fork 改动的源码文件只有两个，其余都是新增文档与 CI：
+
+**文件一**：`crates/activator/src/kpm.rs`
 
 | 位置 | 改动 |
 | --- | --- |
@@ -30,7 +32,9 @@
 
 **第二个被修改的文件**：`kmod/kpm/module/customize.sh` —— 安装时向 KernelSU/SukiSU 的 manifest 注册 KPM（见下节）
 
-**新增文件**：`.github/workflows/sukisu-build.yml`（fork 专用构建）、`README.sukisu.md`、`MAINTENANCE.sukisu.md`（本文件）
+**新增文件**：`.github/workflows/sukisu-build.yml`（fork 专用构建）、`README.md`（fork 版）、`MAINTENANCE.sukisu.md`（本文件）、`tools/ksuprobe.c`（ABI 探针，见下）
+
+**依赖变更**：`crates/activator/Cargo.toml` 增加 `libc = "0.2"` —— KernelSU 路径要走 `ioctl(2)` 和 `reboot(2)`，`c_long`/`RawFd` 都得有真实定义，不能只靠现有句柄。
 
 **未修改**：内核态 KPM 代码（`kmod/kpm/vpnhide_kpm.c`）、协议层、LSPosed、Zygisk、APK。适配完全发生在用户态的 activator 里。
 
@@ -221,6 +225,22 @@ CI 走 `.github/workflows/sukisu-build.yml`，推 `v*` tag 触发 Release。
 - root / Zygisk provider / bootloader：不在隐藏范围
 
 `interfaces.toml` 的误伤问题已实测排除：对目标设备全部 30 个网卡逐个跑匹配，`tunl0`/`gre0`/`gretap0` 有显式 exclude，`erspan`/`sit`/`ip6tnl`/`ip6gre`/`vti` 不在 `[[vpn]]` 列表里，`if<digits>` 规则显式排除 `ifb<N>`。零误伤。
+
+## ABI 探针（tools/ksuprobe.c）
+
+改动 KernelSU 适配层时，**先在设备上跑这个，再改 Rust**。上一版就是因为跳过这步、照着别的运行时写，连续错了两轮。
+
+```sh
+aarch64-linux-gnu-gcc -O2 -static -o ksuprobe tools/ksuprobe.c
+adb push ksuprobe /data/local/tmp/ && adb shell chmod 755 /data/local/tmp/ksuprobe
+adb shell /data/local/tmp/ksuprobe
+```
+
+它是**只读**的：只调 NUM / LIST / INFO / ctl0 status，不改配置、不装模块。
+
+为什么用 GNU gcc 而不是 NDK clang：NDK 自带的 clang 是 x86_64 二进制，在 ARM64 设备或 proot 里跑不了（`Exec format error`）。探针只依赖 syscall 和 ioctl，静态链接的 GNU 产物在 Android 上一样能跑。
+
+期望输出见上面「真机实测」一节。若 `install-fallback fd` 为负，说明驱动没响应，问题在运行时不在这层代码。
 
 ## 排障顺序
 
