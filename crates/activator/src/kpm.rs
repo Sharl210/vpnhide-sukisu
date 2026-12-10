@@ -657,7 +657,11 @@ fn apatch_kpm_ctl0_raw(
 use std::os::fd::RawFd;
 
 /// `_IOC(_IOC_READ | _IOC_WRITE, 'K', 300, sizeof(ksu_extension_cmd)=32)`
-const KSU_IOCTL_EXTENSION: c_long = 0xc020_4b2c;
+///
+/// Held as u32: these constants exceed i32, and the activators ship for
+/// armeabi-v7a too, where c_long is only 32 bits and a c_long literal of this
+/// value does not compile.
+const KSU_IOCTL_EXTENSION: u32 = 0xc020_4b2c;
 const KSU_EXTENSION_IO: u32 = 3;
 const KSU_EXTENSION_KPM: u32 = 0;
 const KSU_EXTENSION_API_VERSION: u32 = 2;
@@ -667,8 +671,8 @@ const KSU_KPM_LIST: u64 = 4;
 const KSU_KPM_CONTROL: u64 = 6;
 const KSU_KPM_CONTROL_OUT: u64 = 11;
 
-const KSU_INSTALL_MAGIC1: c_long = 0xDEADBEEF;
-const KSU_INSTALL_MAGIC2: c_long = 0xCAFEBABE;
+const KSU_INSTALL_MAGIC1: u32 = 0xDEADBEEF;
+const KSU_INSTALL_MAGIC2: u32 = 0xCAFEBABE;
 const KSU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver]";
 const KSU_SU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver_su]";
 
@@ -726,8 +730,8 @@ fn ksu_driver_fd() -> Option<RawFd> {
     unsafe {
         syscall(
             libc::SYS_reboot as c_long,
-            KSU_INSTALL_MAGIC1,
-            KSU_INSTALL_MAGIC2,
+            KSU_INSTALL_MAGIC1 as c_long,
+            KSU_INSTALL_MAGIC2 as c_long,
             0 as c_long,
             &mut fd as *mut RawFd,
         );
