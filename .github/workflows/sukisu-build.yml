@@ -34,6 +34,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # `git describe` stamps the build version
+          # The KPM needs the KernelPatch headers vendored as a submodule. The
+          # zygisk submodule is not needed: this fork ships no Zygisk backend.
+          # `git describe` also needs the tag it is standing on, hence v1.3.1
+          # is pushed to this repo rather than left behind in the fork parent.
+          submodules: recursive
 
       - name: Install Rust toolchain
         run: |
