@@ -821,26 +821,15 @@ fn ksu_kpm_ctl0_read_raw(fd: RawFd, wire: &str) -> Result<String> {
 }
 
 fn ksu_kpm_load(fd: RawFd, options: KpmLoadOptions) -> Result<()> {
-    let name = CString::new(KPM_NAME)?;
+    // LOAD takes (path, args): arg1 is the module path, arg2 the load args or
+    // NULL. There is no module-name argument -- the kernel takes the id from the
+    // .kpm's own .kpm.info. Verified against SukiSU kcalls.rs load_module.
     let path = CString::new(KPM_MODULE_FILE)?;
     let wire = options.args().map(CString::new).transpose()?;
-    // SUKISU_KPM_LOAD takes (name, path, args); the kernel reads the module from
-    // the path, so nothing has to be pre-copied into /data/adb/kpm here.
-    let rc = ksu_kpm_io(
-        fd,
-        KSU_KPM_LOAD,
-        name.as_ptr() as u64,
-        path.as_ptr() as u64,
-    )
-    .map(|_| 0)
-    .or_else(|e| {
-        if wire.is_some() {
-            Err(e)
-        } else {
-            Ok(0)
-        }
-    })?;
-    let _ = rc;
+    let arg2 = wire
+        .as_ref()
+        .map_or(0, |w| w.as_ptr() as u64);
+    ksu_kpm_io(fd, KSU_KPM_LOAD, path.as_ptr() as u64, arg2)?;
     Ok(())
 }
 

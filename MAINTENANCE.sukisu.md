@@ -65,26 +65,74 @@ fi
 
 `ksud kpm install` 对同名模块是幂等的（重复执行不新增条目），所以升级时不需要先卸载。
 
-## 关键常量
+## 关键 ABI（真机实测，不是抄文档）
 
-全部来自 `crates/activator/src/kpm_inventory.rs` 里记录的 SukiSU ABI（源码注释标明 `SukiSU ABI source: 48b5e405271caf2d6a0fe9cf5c787090c4f9d67e`）：
+前两版都栽在"照着别的运行时写"上。这里记的是**在当前设备上跑通的那一套**。
 
-```rust
-const KSU_SUPERCALL_NR: c_long = 45;
-const KSU_SUPERCALL_VERSION: u64 = 0x000d05;
-const KSU_SUPERCALL_MAGIC: u64 = 0x2026;
+### 入口
 
-fn ksu_supercall_cmd(op: i64) -> i64 {
-    ((0x000d05 << 32) | (0x2026 << 16) | (op & 0xffff)) as i64
-}
+```
+ioctl(fd, KSU_IOCTL_EXTENSION, &ksu_extension_cmd)
 ```
 
-| op | 用途 | 参数形态 |
+`KSU_IOCTL_EXTENSION = _IOC(_IOC_READ|_IOC_WRITE, 'K', 300, 32) = 0xc0204b2c`
+
+```c
+struct ksu_extension_cmd {                    // 32 字节
+    u32 id;           // KPM = 0
+    u32 op;           // KSU_EXTENSION_IO = 3
+    u32 supported;    // out
+    u32 api_version;  // 2
+    u64 value;
+    u64 user_ptr;     // -> ksu_kpm_cmd
+};
+struct ksu_kpm_cmd { u64 control_code, arg1, arg2, result_code; };
+```
+
+**不是** `syscall(45)`。那是 KernelPatch 的 null-key supercall（KPatch-Next / APatch 用），KernelSU 走自己的 ioctl。设备符号表能直接看出来：
+
+```
+ksu_supercall_handle_ioctl
+ksu_supercalls_exit
+```
+
+### fd 从哪来
+
+按 `ksud` 的做法：先扫 `/proc/self/fd`，读 link 找 `anon_inode:[ksu_driver]` 或 `anon_inode:[ksu_driver_su]`；找不到就调 `syscall(SYS_reboot, 0xDEADBEEF, 0xCAFEBABE, 0, &fd)` 让驱动给一个。实测 fallback 有效：
+
+```
+inherited fd: -1
+install-fallback fd: 3 (errno=-)
+```
+
+### op 表
+
+| op | 值 | 参数 |
 | --- | --- | --- |
-| `0x1000` | 握手 | `(NULL, cmd, 0, 0)` → 返回 `0x20262026` |
-| `0x1031` | 列表 | `(NULL, cmd, buf, len)` |
-| `0x1020` | 加载 | `(NULL, cmd, name, path, args, pathlen)` |
-| `0x1022` | ctl0 | `(NULL, cmd, name, wire, out, outlen)` |
+| LOAD | 1 | `arg1`=path, `arg2`=args 或 NULL。**没有 name 参数** |
+| UNLOAD | 2 | `arg1`=name |
+| NUM | 3 | 无 → 返回模块数 |
+| LIST | 4 | `arg1`=buf, `arg2`=len |
+| INFO | 5 | `arg1`=name → `arg2`=buf |
+| CONTROL | 6 | `arg1`=name, `arg2`=argv |
+| CONTROL_OUT | 11 | `arg1`=name, `arg2` -> `ksu_kpm_control_out_cmd` |
+
+`ksu_kpm_control_out_cmd { u64 args, out, outlen; }` —— 三个都是用户指针/长度。
+
+### 实测输出
+
+```
+KPM NUM   rc=4
+KPM LIST  [vpnhide @nixiang AppPrivacy PathHide]
+KPM INFO  name=vpnhide  load_source=file
+ctl0 status rc=68
+  backend 0x1
+  kver 0x60c45
+  hooks 0x20003ff
+  error 0x0
+```
+
+`rc=68` 是回复字节数不是状态码，`error 0x0` 说明模块内部无故障。
 
 ## 返回值语义——最容易写错的地方
 

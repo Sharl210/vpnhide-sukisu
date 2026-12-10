@@ -26,20 +26,36 @@ App 概览页据此显示「内核尚未通过 KernelPatch 运行时打补丁」
 
 `crates/activator/src/kpm.rs`，新增约 200 行。
 
-`KpmClient` 增加第三个变体 `KsuBuiltin`，直接走**无 key 的 KernelPatch supercall**（`syscall(45)`）——也就是 `kpm_inventory` 早就在用的那个 ABI，只是上游只用它读列表，没有用它读写配置。
+`KpmClient` 增加第三个变体 `KsuBuiltin`，走 **KernelSU 自己的 extension ioctl**：
 
-命令编码 `(0x000d05 << 32) | (0x2026 << 16) | op`，与 `crates/activator/src/kpm_inventory.rs` 里记录的 SukiSU ABI 一致。
+```
+ioctl(fd, _IOC(RW,'K',300,32), &ksu_extension_cmd{ id=0(KPM), op=3(IO), user_ptr->ksu_kpm_cmd })
+```
 
-| 操作 | op | 形态 |
+不是 `syscall(45)` —— 那是 KernelPatch 的 supercall，KernelSU 不用它。设备符号表里只有 `ksu_supercall_handle_ioctl`，没有 `kp_`/`kf_` 符号。
+
+驱动的 fd 按 `ksud` 的方式取：扫 `/proc/self/fd` 找 `anon_inode:[ksu_driver]`，找不到就让 `reboot(0xDEADBEEF, 0xCAFEBABE, 0, &fd)` 给一个。
+
+| op | 值 | 参数 |
 | --- | --- | --- |
-| 握手 | `0x1000` | 返回 `0x20262026` |
-| 列表 | `0x1031` | `(buf, len)` |
-| 加载 | `0x1020` | `(name, path, args, pathlen)` |
-| ctl0 读写 | `0x1022` | `(name, wire, out, outlen)` |
+| LOAD | 1 | `arg1`=path, `arg2`=args |
+| NUM | 3 | 无 |
+| LIST | 4 | `(buf, len)` |
+| INFO | 5 | `(name, buf)` |
+| CONTROL_OUT | 11 | `(name, ksu_kpm_control_out_cmd*)` |
 
-`detect_outcome()` 里的顺序也改了：**先探 KSU，再找 `kpatch` CLI**。上游顺序相反，所以健康的 SukiSU 设备会先撞上「kpatch CLI not found」。
+`detect_outcome()` 顺序也改了：**先找驱动 fd，再找 `kpatch` CLI**。上游顺序相反，健康的 KernelSU 设备会先撞上「kpatch CLI not found」。
 
-ctl0 的返回值语义按上游注释处理：**READ 返回的是回复字节数而不是状态码**，所以正数 rc 是成功；只有负数才是错误。
+返回值语义：**ctl0 READ 返回回复字节数而不是状态码**，正数 rc 是成功；只有负数才是错误。
+
+真机实测（`ksuprobe`，静态编译，跑在设备上）：
+
+```
+KPM NUM   rc=4
+KPM LIST  [vpnhide @nixiang AppPrivacy PathHide]
+KPM INFO  name=vpnhide load_source=file
+ctl0 status rc=68  → backend 0x1  hooks 0x20003ff  error 0x0
+```
 
 ### 二、安装时没有注册
 
