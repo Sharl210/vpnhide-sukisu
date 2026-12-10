@@ -10,6 +10,9 @@ description = "Project vpnhide canonical JSON storage into native backend wire c
 name = "vpnhide_activator"
 
 [dependencies]
+# Needed for the KernelSU/SukiSU KPM path: the driver is reached through
+# ioctl(2), not a supercall, so the raw syscall wrappers have to be real.
+libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 vpnhide_apatch_abi = { path = "../apatch-abi" }

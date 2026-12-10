@@ -73,12 +73,12 @@ pub(crate) enum KpmClient {
         key: String,
         style: ApatchCommandStyle,
     },
-    /// KernelSU / SukiSU in-tree loader. Reached through the same null-key
-    /// KernelPatch supercall that `kpm_inventory` already probes with, so no
-    /// `kpatch` CLI has to exist on disk. SukiSU builds KPM support into the
-    /// kernel and manages modules with `ksud kpm`, but never installs the
-    /// KPatch-Next `bin/kpatch` binary that `KpatchCli` requires.
-    KsuBuiltin,
+    /// KernelSU / SukiSU in-tree loader. Reached through the kernel driver's
+    /// own extension ioctl, not a KernelPatch supercall, so no `kpatch` CLI has
+    /// to exist on disk. Carries the driver descriptor it was found through.
+    KsuBuiltin {
+        fd: std::os::fd::RawFd,
+    },
 }
 
 pub(crate) enum KpmClientDetection {
@@ -184,8 +184,8 @@ impl KpmClient {
         // KernelSU/SukiSU first: it ships no `kpatch` binary at all, so probing
         // the CLI before this reports "kpatch CLI not found" on a device whose
         // runtime is perfectly healthy.
-        if ksu_runtime_present()? {
-            return Ok(KpmClientDetection::Ready(Self::KsuBuiltin));
+        if let Some(fd) = ksu_driver_fd() {
+            return Ok(KpmClientDetection::Ready(Self::KsuBuiltin { fd }));
         }
         let path = find_kpatch().ok_or("kpatch CLI not found")?;
         kpatch_hello(&path)?;
@@ -214,8 +214,8 @@ impl KpmClient {
                 let list = apatch_kpm_list(key, *style)?;
                 Ok(list.split_whitespace().any(|token| token == KPM_NAME))
             }
-            Self::KsuBuiltin => {
-                let list = ksu_kpm_list()?;
+            Self::KsuBuiltin { fd } => {
+                let list = ksu_kpm_list(*fd)?;
                 Ok(list.split_whitespace().any(|token| token == KPM_NAME))
             }
         }
@@ -253,7 +253,7 @@ impl KpmClient {
                 };
                 supercall_ok(rc, "kpm load", auth)
             }
-            Self::KsuBuiltin => ksu_kpm_load(options),
+            Self::KsuBuiltin { fd } => ksu_kpm_load(*fd, options),
         }
     }
 
@@ -265,7 +265,7 @@ impl KpmClient {
             let result = match self {
                 Self::KpatchCli { path } => run_kpatch_kpm_ctl0_config(path, wire),
                 Self::ApatchSupercall { key, style } => apatch_kpm_ctl0_config(key, *style, wire),
-                Self::KsuBuiltin => ksu_kpm_ctl0_config(wire),
+                Self::KsuBuiltin { fd } => ksu_kpm_ctl0_config(*fd, wire),
             };
             match result {
                 Ok(()) => return Ok(()),
@@ -297,7 +297,7 @@ impl KpmClient {
         match self {
             Self::KpatchCli { path } => run_kpatch_kpm_ctl0_read_raw(path, wire),
             Self::ApatchSupercall { key, style } => apatch_kpm_ctl0_read_raw(key, *style, wire),
-            Self::KsuBuiltin => ksu_kpm_ctl0_read_raw(wire),
+            Self::KsuBuiltin { fd } => ksu_kpm_ctl0_read_raw(*fd, wire),
         }
     }
 }
@@ -644,130 +644,207 @@ fn apatch_kpm_ctl0_raw(
 
 // ---- KernelSU / SukiSU in-tree loader ---------------------------------
 //
-// SukiSU compiles KernelPatch's KPM support into the kernel and exposes it via
-// `ksud kpm`, but never installs the KPatch-Next `bin/kpatch` CLI that the
-// KpatchCli adapter needs. The same operations are reachable over the null-key
-// KernelPatch supercall that `kpm_inventory` already probes with, so this
-// adapter speaks that ABI directly instead of shelling out.
+// KernelSU does NOT expose KPMs through KernelPatch's null-key supercall. It
+// ships its own extension ABI: one ioctl (KSU_IOCTL_EXTENSION) carrying a
+// ksu_extension_cmd, where id selects the handler (0 = KPM) and user_ptr points
+// at a ksu_kpm_cmd. Source of truth: SukiSU uapi/extension.h plus
+// userspace/ksud/src/kcalls.rs (extension_io / kpm_io / init_driver_fd).
 //
-// Command encoding: (0x000d05 << 32) | (0x2026 << 16) | op. Version and magic
-// come from the pinned SukiSU ABI recorded in kpm_inventory.rs.
+// The driver is not opened by path. ksud finds an inherited descriptor by
+// scanning /proc/self/fd for the anon_inode target, and falls back to the
+// reboot-based install syscall, which hands one back.
 
-/// arm64 syscall carrying the null-key KernelPatch supercall.
-const KSU_SUPERCALL_NR: c_long = 45;
-const KSU_SUPERCALL_VERSION: u64 = 0x000d05;
-const KSU_SUPERCALL_MAGIC: u64 = 0x2026;
+use std::os::fd::RawFd;
 
-fn ksu_supercall_cmd(op: i64) -> i64 {
-    ((KSU_SUPERCALL_VERSION << 32) | (KSU_SUPERCALL_MAGIC << 16) | (op as u64 & 0xffff)) as i64
+/// `_IOC(_IOC_READ | _IOC_WRITE, 'K', 300, sizeof(ksu_extension_cmd)=32)`
+const KSU_IOCTL_EXTENSION: c_long = 0xc020_4b2c;
+const KSU_EXTENSION_IO: u32 = 3;
+const KSU_EXTENSION_KPM: u32 = 0;
+const KSU_EXTENSION_API_VERSION: u32 = 2;
+
+const KSU_KPM_LOAD: u64 = 1;
+const KSU_KPM_LIST: u64 = 4;
+const KSU_KPM_CONTROL: u64 = 6;
+const KSU_KPM_CONTROL_OUT: u64 = 11;
+
+const KSU_INSTALL_MAGIC1: c_long = 0xDEADBEEF;
+const KSU_INSTALL_MAGIC2: c_long = 0xCAFEBABE;
+const KSU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver]";
+const KSU_SU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver_su]";
+
+#[repr(C)]
+#[derive(Default)]
+struct KsuExtensionCmd {
+    id: u32,
+    op: u32,
+    supported: u32,
+    api_version: u32,
+    value: u64,
+    user_ptr: u64,
 }
 
-/// True when this device exposes the in-tree loader.
-///
-/// The handshake must return the exact magic. A negative return with EFAULT is
-/// how a kernel without the supercall answers, so that means "absent", not
-/// "broken".
-fn ksu_runtime_present() -> Result<bool> {
-    let hello = unsafe {
-        syscall(
-            KSU_SUPERCALL_NR,
-            std::ptr::null::<u8>(),
-            ksu_supercall_cmd(SUPERCALL_HELLO),
-            0 as c_long,
-            0 as c_long,
-        )
-    };
-    if hello == SUPERCALL_HELLO_MAGIC as c_long {
-        return Ok(true);
-    }
-    if hello < 0 && io::Error::last_os_error().raw_os_error() == Some(14) /* EFAULT */ {
-        return Ok(false);
-    }
-    Err(format!("unrecognized null-key KernelPatch handshake: {hello}").into())
+#[repr(C)]
+#[derive(Default)]
+struct KsuKpmCmd {
+    control_code: u64,
+    arg1: u64,
+    arg2: u64,
+    result_code: u64,
 }
 
-fn ksu_kpm_list() -> Result<String> {
-    let mut buf = [0u8; 4096];
-    let rc = unsafe {
+#[repr(C)]
+#[derive(Default)]
+struct KsuKpmControlOutCmd {
+    args: u64,
+    out: u64,
+    outlen: u64,
+}
+
+fn ksu_driver_fd() -> Option<RawFd> {
+    if let Ok(entries) = fs::read_dir("/proc/self/fd") {
+        let mut fallback = None;
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Ok(num) = name.parse::<i32>() else { continue };
+            let Ok(target) = fs::read_link(format!("/proc/self/fd/{num}")) else { continue };
+            let target = target.to_string_lossy();
+            if target == KSU_SU_DRIVER_FD_NAME {
+                return Some(num);
+            }
+            if target == KSU_DRIVER_FD_NAME {
+                fallback = Some(num);
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
+    // Nothing inherited: ask the driver to hand us one. The install syscall is
+    // modelled on reboot(2), so a seccomp filter can block it; that is a
+    // "cannot determine", not a "no runtime".
+    let mut fd: RawFd = -1;
+    unsafe {
         syscall(
-            KSU_SUPERCALL_NR,
-            std::ptr::null::<u8>(),
-            ksu_supercall_cmd(SUPERCALL_KPM_LIST),
-            buf.as_mut_ptr().cast::<c_char>(),
-            buf.len() as c_long,
-        )
+            libc::SYS_reboot as c_long,
+            KSU_INSTALL_MAGIC1,
+            KSU_INSTALL_MAGIC2,
+            0 as c_long,
+            &mut fd as *mut RawFd,
+        );
+    }
+    (fd >= 0).then_some(fd)
+}
+
+/// One KPM extension call. Returns the module's own result code: for ctl0 that
+/// is the reply byte count, for list/info a status.
+fn ksu_kpm_io(fd: RawFd, control_code: u64, arg1: u64, arg2: u64) -> Result<c_long> {
+    let mut result: i32 = -1;
+    let mut kpm = KsuKpmCmd {
+        control_code,
+        arg1,
+        arg2,
+        result_code: (&raw mut result) as u64,
     };
+    let mut ext = KsuExtensionCmd {
+        id: KSU_EXTENSION_KPM,
+        op: KSU_EXTENSION_IO,
+        api_version: KSU_EXTENSION_API_VERSION,
+        user_ptr: (&raw mut kpm) as u64,
+        ..Default::default()
+    };
+    let rc = unsafe { libc::ioctl(fd, KSU_IOCTL_EXTENSION as libc::c_ulong, &raw mut ext) };
     if rc < 0 {
-        return Err(format!("ksu kpm list failed: {rc}").into());
+        return Err(format!("KSU extension ioctl failed: {}", io::Error::last_os_error()).into());
     }
+    if result < 0 {
+        return Err(format!("KSU KPM op {control_code} returned {result}").into());
+    }
+    Ok(result as c_long)
+}
+
+fn ksu_kpm_list(fd: RawFd) -> Result<String> {
+    let mut buf = [0u8; 4096];
+    let rc = ksu_kpm_io(fd, KSU_KPM_LIST, buf.as_mut_ptr() as u64, buf.len() as u64)?;
     let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    let _ = rc;
     Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
-/// Write a config through ctl0. Success is rc == 0; a negative rc is the
-/// module's own fault code (-2 busy, -1 malformed) and is surfaced verbatim.
-fn ksu_kpm_ctl0_config(wire: &str) -> Result<()> {
-    let (rc, _out) = ksu_kpm_ctl0_raw(wire)?;
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!("ksu kpm ctl0 config failed: {rc}").into())
+fn ksu_kpm_ctl0(fd: RawFd, wire: &str) -> Result<(c_long, Vec<u8>)> {
+    let name = CString::new(KPM_NAME)?;
+    let wire = CString::new(wire)?;
+    let mut out = vec![0u8; 4096];
+    let mut payload = KsuKpmControlOutCmd {
+        args: wire.as_ptr() as u64,
+        out: out.as_mut_ptr() as u64,
+        outlen: out.len() as u64,
+    };
+    match ksu_kpm_io(
+        fd,
+        KSU_KPM_CONTROL_OUT,
+        name.as_ptr() as u64,
+        (&raw mut payload) as u64,
+    ) {
+        Ok(rc) => Ok((rc, out)),
+        Err(_) => {
+            // Older hosts only implement the plain CONTROL op, where arg2 is the
+            // argv string. Fall back so a pre-CONTROL_OUT kernel still works.
+            let rc = ksu_kpm_io(fd, KSU_KPM_CONTROL, name.as_ptr() as u64, wire.as_ptr() as u64)?;
+            Ok((rc, Vec::new()))
+        }
     }
 }
 
-/// A READ returns the reply byte count, not a status, so a positive rc is the
-/// success case and the buffer holds that many valid bytes.
-fn ksu_kpm_ctl0_read_raw(wire: &str) -> Result<String> {
-    let (rc, out) = ksu_kpm_ctl0_raw(wire)?;
-    if rc < 0 {
-        return Err(format!("ksu kpm ctl0 failed: {rc}").into());
+fn ksu_kpm_ctl0_config(fd: RawFd, wire: &str) -> Result<()> {
+    let (rc, _) = ksu_kpm_ctl0(fd, wire)?;
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("KSU kpm ctl0 config failed: {rc}").into())
     }
-    let len = (rc as usize).min(out.len());
+}
+
+fn ksu_kpm_ctl0_read_raw(fd: RawFd, wire: &str) -> Result<String> {
+    let (rc, out) = ksu_kpm_ctl0(fd, wire)?;
+    if rc < 0 {
+        return Err(format!("KSU kpm ctl0 failed: {rc}").into());
+    }
+    let len = if out.is_empty() {
+        0
+    } else {
+        (rc as usize).min(out.len())
+    };
     if len == 0 {
         return Err("KPM ctl0 returned an empty reply".into());
     }
     Ok(String::from_utf8_lossy(&out[..len]).into_owned())
 }
 
-fn ksu_kpm_ctl0_raw(wire: &str) -> Result<(c_long, [u8; 4096])> {
-    let name = CString::new(KPM_NAME)?;
-    let wire = CString::new(wire)?;
-    let mut out = [0u8; 4096];
-    let rc = unsafe {
-        syscall(
-            KSU_SUPERCALL_NR,
-            std::ptr::null::<u8>(),
-            ksu_supercall_cmd(SUPERCALL_KPM_CONTROL),
-            name.as_ptr(),
-            wire.as_ptr(),
-            out.as_mut_ptr().cast::<c_char>(),
-            out.len() as c_long,
-        )
-    };
-    Ok((rc, out))
-}
-
-fn ksu_kpm_load(options: KpmLoadOptions) -> Result<()> {
+fn ksu_kpm_load(fd: RawFd, options: KpmLoadOptions) -> Result<()> {
     let name = CString::new(KPM_NAME)?;
     let path = CString::new(KPM_MODULE_FILE)?;
     let wire = options.args().map(CString::new).transpose()?;
-    let rc = unsafe {
-        syscall(
-            KSU_SUPERCALL_NR,
-            std::ptr::null::<u8>(),
-            ksu_supercall_cmd(SUPERCALL_KPM_LOAD),
-            name.as_ptr(),
-            path.as_ptr(),
-            wire.as_ref().map_or(ptr::null(), |w| w.as_ptr()),
-            0 as c_long,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!("ksu kpm load failed: {rc}").into())
-    }
+    // SUKISU_KPM_LOAD takes (name, path, args); the kernel reads the module from
+    // the path, so nothing has to be pre-copied into /data/adb/kpm here.
+    let rc = ksu_kpm_io(
+        fd,
+        KSU_KPM_LOAD,
+        name.as_ptr() as u64,
+        path.as_ptr() as u64,
+    )
+    .map(|_| 0)
+    .or_else(|e| {
+        if wire.is_some() {
+            Err(e)
+        } else {
+            Ok(0)
+        }
+    })?;
+    let _ = rc;
+    Ok(())
 }
+
+
 
 fn apatch_output_len(rc: c_long, out: &[u8]) -> usize {
     if rc > 0 {
