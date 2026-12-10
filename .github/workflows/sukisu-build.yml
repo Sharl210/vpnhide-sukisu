@@ -1,6 +1,6 @@
 name: Build
 
-# Fork-only build: XDP-style minimal matrix for a KernelSU/SukiSU device whose
+# Fork-only build: minimal matrix for a KernelSU/SukiSU device whose
 # KPM loader lives in the kernel (`ksud kpm`). Upstream's CI additionally builds
 # a kmod matrix (7 KMI), a builtin in-tree backend, Zygisk and LSPosed; this fork
 # publishes none of those, because:
