@@ -1,0 +1,382 @@
+# Single source of truth for VPN-like network interface name patterns.
+# A name matching any [[vpn]] rule below is treated as a tunnel and hidden
+# from target apps (kmod) / from the calling process (zygisk + lsposed),
+# UNLESS it also matches an [[exclude]] rule (checked first) — those are
+# standard non-VPN kernel netdevs such as the ipip/gre fallback devices.
+#
+# Read at codegen time by scripts/codegen-interfaces.py, which renders
+# four matchers (kmod C, zygisk Rust, lsposed-native Rust, lsposed
+# Kotlin). Sync between platforms is enforced by a CI lint step that
+# re-runs the codegen and fails if the generated files drift.
+#
+# Match grammar (intentionally tiny so all four targets implement it
+# identically without depending on a regex engine — kernel C has none):
+#
+#   { exact   = "lo"     }                          name == "lo"
+#   { prefix  = "rmnet"  }                          name.starts_with("rmnet")
+#   { prefix  = "wlan", suffix = "digits" }         starts_with + rest is 1+ ASCII digits
+#   { contains = "vpn"   }                          needle anywhere in name
+#
+# All matches are ASCII case-insensitive.
+#
+# [[test]] entries below feed into the generated unit tests in each
+# language target — they verify that all four matchers agree on a fixed
+# set of inputs. CI runs them on every PR.
+
+[[vpn]]
+match = { prefix = "tun" }
+note = "OpenVPN, WireGuard userspace, Tailscale, generic tunneling"
+
+[[vpn]]
+match = { prefix = "tap" }
+note = "OpenVPN bridged"
+
+[[vpn]]
+match = { prefix = "wg" }
+note = "WireGuard kernel"
+
+[[vpn]]
+match = { prefix = "ppp" }
+note = "PPTP / L2TP PPP tunnels"
+
+[[vpn]]
+match = { prefix = "ipsec" }
+note = "Android built-in IPsec VPN"
+
+[[vpn]]
+match = { prefix = "xfrm" }
+note = "kernel IPsec XFRM framework"
+
+[[vpn]]
+match = { prefix = "utun" }
+note = "Apple-style, rare on Android"
+
+[[vpn]]
+match = { prefix = "l2tp" }
+note = "L2TP"
+
+[[vpn]]
+match = { prefix = "gre" }
+note = "GRE tunnels"
+
+[[vpn]]
+match = { prefix = "tailscale" }
+note = "Tailscale native/root daemon tunnel (standard Android VpnService normally uses tun)"
+
+[[vpn]]
+match = { prefix = "zt" }
+note = "ZeroTier virtual Ethernet (zt followed by a network-derived interface id)"
+
+[[vpn]]
+match = { prefix = "he-ipv6" }
+note = "Hurricane Electric IPv6-in-IPv4 tunnel"
+
+[[vpn]]
+match = { contains = "vpn" }
+note = "catch-all for renamed clients (myvpn0, vpn-client, xvpn1, ...)"
+
+[[vpn]]
+match = { prefix = "if", suffix = "digits" }
+note = """Anonymous netdev / renamed tunnel using the kernel's default \
+naming pattern (e.g. `ip link set tun0 name if33` from issue #86). \
+Does NOT match `ifb<N>` — those are kernel intermediate-functional-block \
+traffic-shaping ifaces (different shape: `if` + letter, not + digit)."""
+
+
+# ── Exclusions ────────────────────────────────────────────────────────
+# Checked BEFORE the [[vpn]] rules above: a name matching any exclusion
+# is treated as NOT a VPN, even if a [[vpn]] rule would otherwise match
+# it. This is for standard kernel netdevs that the kernel auto-creates
+# (names ending in 0, usually DOWN) once a tunnel module loads — they
+# are not user VPNs, and hiding them (or denying binds to them) is both
+# wrong and a fingerprint. Same match grammar as [[vpn]].
+
+[[exclude]]
+match = { exact = "tunl0" }
+note = "ipip fallback device tunl0 — matches the `tun` rule but is not a VPN"
+
+[[exclude]]
+match = { exact = "gre0" }
+note = "ip_gre fallback device gre0 — matches the `gre` rule but is not a VPN"
+
+[[exclude]]
+match = { exact = "gretap0" }
+note = "ip_gre L2 fallback device gretap0 — matches the `gre` rule but is not a VPN"
+
+
+# ── Test vectors ──────────────────────────────────────────────────────
+# Array of {name, is_vpn} fixtures. Codegen renders these into per-
+# language unit tests so all four matchers stay in lockstep.
+
+[[test]]
+name = "tun0"
+is_vpn = true
+
+[[test]]
+name = "tun"          # bare prefix, no digits — still matches
+is_vpn = true
+
+[[test]]
+name = "tun1234"
+is_vpn = true
+
+[[test]]
+name = "tap0"
+is_vpn = true
+
+[[test]]
+name = "wg0"
+is_vpn = true
+
+[[test]]
+name = "wg-client"    # prefix wg, then any suffix
+is_vpn = true
+
+[[test]]
+name = "ppp0"
+is_vpn = true
+
+[[test]]
+name = "ipsec0"
+is_vpn = true
+
+[[test]]
+name = "xfrm0"
+is_vpn = true
+
+[[test]]
+name = "utun3"
+is_vpn = true
+
+[[test]]
+name = "l2tp0"
+is_vpn = true
+
+[[test]]
+name = "gre1"         # user GRE tunnel — still hidden (only gre0 is excluded)
+is_vpn = true
+
+[[test]]
+name = "tailscale0"
+is_vpn = true
+
+[[test]]
+name = "ztyqb6mebi"
+is_vpn = true
+
+[[test]]
+name = "zt0"
+is_vpn = true
+
+[[test]]
+name = "he-ipv6"
+is_vpn = true
+
+[[test]]
+name = "he-ipv6-1"
+is_vpn = true
+
+# Case-insensitivity
+
+[[test]]
+name = "TUN0"
+is_vpn = true
+
+[[test]]
+name = "Wg99"
+is_vpn = true
+
+[[test]]
+name = "MyVPN"
+is_vpn = true
+
+[[test]]
+name = "custom_VPN_42"
+is_vpn = true
+
+# Substring catch-all
+
+[[test]]
+name = "myvpn0"
+is_vpn = true
+
+[[test]]
+name = "vpn"
+is_vpn = true
+
+[[test]]
+name = "xvpn1"
+is_vpn = true
+
+[[test]]
+name = "svpn0"        # covered by the generic contains-vpn rule
+is_vpn = true
+
+# Real physical / system interfaces — must NOT match
+
+[[test]]
+name = "lo"
+is_vpn = false
+
+[[test]]
+name = "wlan0"
+is_vpn = false
+
+[[test]]
+name = "wlan"
+is_vpn = false
+
+[[test]]
+name = "rmnet0"
+is_vpn = false
+
+[[test]]
+name = "rmnet_data0"
+is_vpn = false
+
+[[test]]
+name = "rmnet_ipa0"
+is_vpn = false
+
+[[test]]
+name = "eth0"
+is_vpn = false
+
+[[test]]
+name = "ccmni0"
+is_vpn = false
+
+[[test]]
+name = "seth_lte8"
+is_vpn = false
+
+[[test]]
+name = "dummy0"
+is_vpn = false
+
+[[test]]
+name = "bnep0"
+is_vpn = false
+
+[[test]]
+name = "rndis0"
+is_vpn = false
+
+# Standard kernel tunnel fallback devices (auto-created by the ipip / gre /
+# sit modules with names ending in 0, usually DOWN) — NOT user VPNs. Must be
+# excluded even when they share a prefix with a [[vpn]] rule (tunl0 vs `tun`,
+# gre0/gretap0 vs `gre`). See the [[exclude]] section above.
+
+[[test]]
+name = "tunl0"        # ipip fallback — excluded despite the `tun` prefix
+is_vpn = false
+
+[[test]]
+name = "tunl"
+is_vpn = true
+
+[[test]]
+name = "tunl1"
+is_vpn = true
+
+[[test]]
+name = "tunl42"
+is_vpn = true
+
+[[test]]
+name = "tunlocal"
+is_vpn = true
+
+[[test]]
+name = "tunl-vpn"
+is_vpn = true
+
+[[test]]
+name = "TUNL1"
+is_vpn = true
+
+[[test]]
+name = "gre0"         # ip_gre fallback — excluded despite the `gre` prefix
+is_vpn = false
+
+[[test]]
+name = "TUNL0"        # exact exclusions remain case-insensitive
+is_vpn = false
+
+[[test]]
+name = "gretap0"      # ip_gre L2 fallback — excluded despite the `gre` prefix
+is_vpn = false
+
+[[test]]
+name = "gretap1"      # user GRE tap tunnel — still hidden (only gretap0 excluded)
+is_vpn = true
+
+[[test]]
+name = "sit0"         # sit fallback — no [[vpn]] rule matches it anyway
+is_vpn = false
+
+[[test]]
+name = "ip6tnl0"      # ip6_tunnel fallback — no [[vpn]] rule matches it anyway
+is_vpn = false
+
+[[test]]
+name = "ip6gre0"      # ip6_gre fallback — starts with `ip6`, not `gre`
+is_vpn = false
+
+[[test]]
+name = "erspan0"      # erspan fallback — no [[vpn]] rule matches it anyway
+is_vpn = false
+
+# The renamed-tun trick from issue #86 — caught by the
+# `if` + digits rule above.
+
+[[test]]
+name = "if33"
+is_vpn = true
+
+[[test]]
+name = "if0"
+is_vpn = true
+
+[[test]]
+name = "if99"
+is_vpn = true
+
+# `ifb<N>` is the kernel's intermediate-functional-block (traffic
+# shaping). Different shape (`if` + letter) — must NOT match.
+
+[[test]]
+name = "ifb0"
+is_vpn = false
+
+[[test]]
+name = "ifb1"
+is_vpn = false
+
+# `if` alone or with non-digit suffix — must NOT match.
+
+[[test]]
+name = "if"
+is_vpn = false
+
+[[test]]
+name = "if_inet6"
+is_vpn = false
+
+# Edge cases
+
+[[test]]
+name = ""             # empty
+is_vpn = false
+
+[[test]]
+name = "tunp"         # 'tun' prefix matches even with non-digit suffix
+is_vpn = true
+
+[[test]]
+name = "atun0"        # prefix only matches at start of name
+is_vpn = false
+
+[[test]]
+name = "VPN"          # full name is the substring
+is_vpn = true

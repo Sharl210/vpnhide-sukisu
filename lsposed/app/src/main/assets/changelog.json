@@ -1,0 +1,1391 @@
+{
+  "history": [
+    {
+      "version": "1.3.1",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "KPM now supports Linux 4.4 kernels.",
+              "ru": "KPM теперь поддерживает ядра Linux 4.4."
+            },
+            {
+              "en": "Choose the app language in Settings → Appearance: system default, English, Russian or Simplified Chinese. Module error messages follow the selected language too.",
+              "ru": "Выбор языка в Настройках → Внешний вид: как в системе, английский, русский или упрощённый китайский. Сообщения об ошибках модулей также следуют выбранному языку."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Developer settings have their own page, with separate controls for changelog and version-mismatch notices. Changes take effect immediately.",
+              "ru": "Настройки разработчика вынесены на отдельную страницу. Уведомления об истории изменений и несовпадении версий отключаются отдельно; изменения действуют сразу."
+            },
+            {
+              "en": "Help search handles multi-word queries and prioritizes title and keyword matches.",
+              "ru": "Поиск по руководству поддерживает запросы из нескольких слов и отдаёт приоритет заголовкам и ключевым словам."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed Java hiding for apps sharing an ID and policy-cache races. Temporary read failures retain the last working policy without excessive retries or logging; telemetry snapshots survive write failures.",
+              "ru": "Исправлены Java-скрытие для приложений с общим ID и гонки кеша настроек. При временных ошибках чтения сохраняются последние рабочие настройки без частых повторов и потока логов; ошибки записи не повреждают снимки телеметрии."
+            },
+            {
+              "en": "Fixed cramped save controls, dashboard tiles and module headings on narrow screens or with large text. Layouts that fit stay unchanged.",
+              "ru": "Исправлено сжатие панели сохранения, показателей обзора и заголовков модулей на узких экранах и при крупном шрифте. Если места достаточно, раскладка не меняется."
+            },
+            {
+              "en": "The kernel interfaces tunl0, gre0 and gretap0 are no longer mistaken for VPN interfaces.",
+              "ru": "Интерфейсы ядра tunl0, gre0 и gretap0 больше не принимаются за VPN-интерфейсы."
+            },
+            {
+              "en": "Fixed Java-layer VPN hiding on Android 11.",
+              "ru": "Исправлено скрытие VPN на Java-уровне Android 11."
+            },
+            {
+              "en": "Fixed KPM socket-binding leaks on some vendor kernels and false incomplete-hook warnings on kernels before 5.3.",
+              "ru": "Исправлены утечки через привязку сокета в KPM на некоторых ядрах производителей и ложные предупреждения о неполном наборе хуков на ядрах до 5.3."
+            },
+            {
+              "en": "Dashboard, Statistics, diagnostics and debug reports now show consistent results and backend status. Reports include clearer failure details, and exports explain incomplete captures.",
+              "ru": "Обзор, статистика, диагностика и отладочные отчёты теперь показывают согласованные результаты и статус бэкендов. В отчётах уточнены причины ошибок, при экспорте объясняются неполные результаты сбора."
+            },
+            {
+              "en": "UI preferences no longer flicker back to defaults after a language change or screen recreation. Prepared exports survive opening the file picker.",
+              "ru": "Настройки интерфейса больше не переключаются временно на значения по умолчанию при смене языка или пересоздании экрана. Подготовленные экспорты сохраняются при открытии выбора файла."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.3.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "A built-in (in-tree, CONFIG_VPNHIDE=y) kernel backend and its companion module for kernels the loadable .ko cannot run on: integrated-modules, no-kprobes or whole-program-LTO kernels (e.g. Sultan). Same hiding coverage as the .ko, compiled into the kernel. The app recognises the built-in backend, picks its matching companion for activation, explains a redundant or missing companion, and refuses to load or configure the .ko over a live built-in backend.",
+              "ru": "Добавлен встроенный бэкенд ядра (in-tree, CONFIG_VPNHIDE=y) и модуль-компаньон к нему — для ядер, на которых не запускается загружаемый .ko: интегрированные модули, отсутствие kprobes, LTO-ядра вроде Sultan. Скрывает те же вектора, что и .ko, но вкомпилирован в ядро. Приложение распознаёт встроенный бэкенд, само выбирает подходящий компаньон для активации, объясняет лишний или отсутствующий компаньон и не даёт загрузить или настроить .ko поверх работающего встроенного бэкенда."
+            },
+            {
+              "en": "armeabi-v7a (32-bit ARM) support: the app and the Zygisk module now install and run on 32-bit ARM devices.",
+              "ru": "Поддержка armeabi-v7a (32-битный ARM): приложение и модуль Zygisk теперь устанавливаются и работают на 32-битных ARM-устройствах."
+            },
+            {
+              "en": "In-app offline help in English, Russian and Chinese: a searchable guide opened from Settings, the Hiding tab and the Dashboard, including \"Learn more\" links on dashboard issue cards. It replaces the long inline help block on the Hiding screen and covers backend setup, saving and applying changes, what the diagnostics can and cannot tell, debug reports, profiles, backups and removal; the first article answers the question the roles list left open: configure the app you are hiding the VPN from, not the VPN app.",
+              "ru": "Офлайн-справка в приложении на русском, английском и китайском: руководство с поиском, открывается из настроек, вкладки «Скрытие» и с главного экрана, в том числе по ссылкам «Подробнее» на карточках проблем. Она заменяет длинную справку прямо на экране скрытия и рассказывает о настройке бэкендов, сохранении и применении изменений, границах диагностики, отчётах, профилях, резервных копиях и удалении; первая статья отвечает на вопрос, который список ролей оставлял открытым: настраивать нужно приложение, от которого прячут VPN, а не само VPN-приложение."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Diagnostics now explain a partially loaded native backend instead of leaving a red leak unexplained: the dashboard says how many kernel hooks installed and which ones the kernel did not expose, and the leaking check names the hook that is missing. A KPM whose control call is refused while no SuperKey is saved now says so, instead of suggesting a reinstall that cannot help.",
+              "ru": "Диагностика теперь объясняет частично загрузившийся нативный бэкенд, а не оставляет красную утечку без объяснения: на обзоре видно, сколько хуков ядра встало и каких функций ядро не отдало, а в самой проверке названы недостающие хуки. Если у KPM отклонён управляющий вызов и при этом не сохранён SuperKey, приложение так и говорит, вместо совета переустановить модуль, который тут не поможет."
+            },
+            {
+              "en": "Bug-report bundles and the agent bridge now include the same diagnostic summary the app shows: whether the last check still applies, whether it was interrupted, and why a check cannot run right now. Collecting a debug log also no longer fails silently when the app cannot tell whether its own traffic goes through the VPN: the archive is written either way and records how the self-test ended and which run the results came from.",
+              "ru": "Отчёты об ошибках и агентский мост теперь содержат ту же сводку диагностики, что показывает приложение: относится ли последняя проверка к текущему состоянию, была ли она прервана и почему проверка сейчас не может запуститься. Сбор отладочного лога также больше не срывается молча, когда приложение не может определить, идёт ли его собственный трафик через VPN: архив собирается в любом случае, и в нём записано, чем закончилась самопроверка и из какого запуска взяты результаты."
+            },
+            {
+              "en": "Clearer diagnostics message when VPN Hide isn't routed through the active VPN: some VPNs route only selected apps and won't let you add VPN Hide, which is expected rather than a failure",
+              "ru": "Понятнее сообщение диагностики, когда VPN Hide не идёт через активный VPN: некоторые VPN пропускают только выбранные приложения и не дают добавить VPN Hide — это ожидаемо, а не сбой"
+            },
+            {
+              "en": "The dashboard appears about twice as fast on a cold start (roughly 3 s to 1.5 s on a Pixel 8 Pro): the app reads the root state once instead of two or three times, the first root shell doubles as the root check, the privileged config session opens in one round trip, and the startup runtime re-activation runs after the first screen is shown.",
+              "ru": "Панель при холодном запуске появляется примерно вдвое быстрее (около 3 с → 1,5 с на Pixel 8 Pro): приложение читает root-состояние один раз вместо двух-трёх, первая root-команда одновременно служит проверкой root, привилегированная сессия конфигурации открывается за одно обращение, а повторная активация при старте выполняется после показа первого экрана."
+            },
+            {
+              "en": "The Dashboard status and the detailed diagnostics now say what the results mean and show the same state. While the VPN state or the hiding checks are being re-checked, the status card shows a neutral \"Checking…\" with a progress indicator instead of claiming \"VPN hidden\" or flashing \"Couldn't determine whether VPN Hide is routed through the VPN\" on a VPN toggle; a background re-read that finishes quickly changes nothing on screen. When the status is not simply green, the card says why: a configuration change still applying, unknown VPN routing, an interrupted or failed check, results that predate a VPN or configuration change, a check that measured nothing, or a needed restart. A failed network read is reported as unverified rather than as a leak, and a blocked or failed check is no longer restarted over and over by cache refreshes.",
+              "ru": "Статус на главном экране и подробная диагностика теперь объясняют, что значат результаты, и показывают одно и то же состояние. Пока перепроверяется состояние VPN или идут проверки скрытия, карточка статуса показывает нейтральное «Проверяем…» с индикатором вместо утверждения «VPN скрыт» или мигания «Не удалось определить, идёт ли VPN Hide через VPN» при переключении VPN; быстрое фоновое перечитывание ничего на экране не меняет. Если статус не просто зелёный, карточка говорит почему: изменение настроек ещё применяется, маршрутизация VPN не определена, проверка прервана или не выполнилась, результаты получены до смены VPN или настроек, проверка ничего не измерила, либо нужен перезапуск. Неудавшееся чтение сети отмечается как непроверенное, а не как утечка, а заблокированная или упавшая проверка больше не перезапускается по кругу при обновлении кэшей."
+            },
+            {
+              "en": "The self-test now waits for a pending save that affects VPN Hide's own hiding and re-runs after it lands, instead of measuring while the change is half applied; saves for other apps no longer touch it.",
+              "ru": "Самопроверка теперь ждёт незавершённое сохранение, которое затрагивает скрытие самого VPN Hide, и запускается после него, а не измеряет наполовину применённое изменение; сохранения для других приложений её больше не трогают."
+            },
+            {
+              "en": "Saving in the Hiding tab no longer shows a \"Saved N target(s)\" snackbar over the navigation bar; the settled switches and the disabled Save button are the confirmation. Errors and the native capacity warning still appear.",
+              "ru": "Сохранение на вкладке Hiding больше не показывает всплывающее «Сохранено целей: N» поверх панели навигации: подтверждением служат переключатели в новом положении и неактивная кнопка Save. Ошибки и предупреждение о лимите native-целей показываются по-прежнему."
+            },
+            {
+              "en": "The Dashboard no longer animates the protected shield icon. The looping scale was barely visible, but it kept the screen redrawing at the display's refresh rate and the app on a full CPU core for as long as the Dashboard was open.",
+              "ru": "Панель больше не анимирует иконку щита в статусе «VPN hidden». Плавное «дыхание» было почти незаметно, но заставляло экран перерисовываться с частотой дисплея и держало приложение на целом ядре CPU всё время, пока панель открыта."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Settings from versions before 1.0 are imported again. Upgrading straight from 0.7.x to 1.2.x left the old lists on disk unused, so the app looked reset. They are now folded into the current config automatically when nothing is configured yet; when something already is, the dashboard offers to merge them, replace the current list with them, or delete them without importing. Either way the old files finally get cleaned off the device.",
+              "ru": "Настройки от версий до 1.0 снова переносятся. При обновлении сразу с 0.7.x на 1.2.x старые списки оставались лежать на диске без дела, и приложение выглядело сброшенным. Теперь они переносятся автоматически, если ещё ничего не настроено; а если настройки уже есть, на дашборде можно объединить их со старыми, заменить текущий список старым или удалить старые файлы, ничего не перенося. В любом случае старый мусор наконец убирается с устройства."
+            },
+            {
+              "en": "The diagnostic bundle collects its forensic sections again. In 1.2.5 an apostrophe inside the root probe script left a quote unbalanced, so the whole batched command failed to parse and bundles came back without the network, module and app-scan sections.",
+              "ru": "Диагностический бандл снова собирает forensic-секции. В 1.2.5 апостроф внутри скрипта root-опроса оставлял кавычку незакрытой, из-за чего вся пакетная команда не разбиралась шеллом и в бандл не попадали секции по сети, модулям и сканированию приложений."
+            },
+            {
+              "en": "KPM now finds hook targets on kernels that rename them (Clang CFI with full LTO, seen on MediaTek 4.14). Three hooks silently failed to install there, which left ioctl(SIOCGIFCONF) enumerating the VPN interface for target apps.",
+              "ru": "KPM теперь находит функции ядра, которые в некоторых сборках названы иначе (Clang CFI с full LTO, замечено на MediaTek 4.14). Там молча не вставали три хука, из-за чего ioctl(SIOCGIFCONF) продолжал показывать VPN-интерфейс приложениям-целям."
+            },
+            {
+              "en": "A failing native probe no longer takes the app down with it. The probe library now unwinds instead of aborting, so an unexpected kernel reply surfaces as one failed check run — with the panic message and its source line in logcat — instead of killing the process at startup.",
+              "ru": "Сбой нативной проверки больше не роняет приложение. Библиотека проверок теперь разворачивает стек вместо аварийного завершения: неожиданный ответ ядра приводит к одной неудачной проверке (с сообщением и строкой исходника в logcat), а не к падению приложения при запуске."
+            },
+            {
+              "en": "Changing a setting no longer risks dropping an app's hiding roles. Toggling the SuperKey or experimental protection rebuilt the whole app list from a projection that resolved app-hiding targets through the installed-app list, so an app in a profile the scan could not read lost its role on save.",
+              "ru": "Изменение настройки больше не может потерять роли скрытия у приложения. Переключение SuperKey или экспериментальной защиты пересобирало весь список приложений из проекции, в которой роль Apps проходила через список установленных приложений, — и приложение из профиля, который не удалось прочитать, теряло роль при сохранении."
+            },
+            {
+              "en": "The bind-to-interface vector is covered again on kernels below 5.9. The kernel backends only hooked the resolved-ifindex helper on 5.7–5.8 and otherwise relied on the kernel refusing an unprivileged bind, which a LineageOS 5.4 build did not; the helper is now found by symbol, and when a kernel exposes neither, the backend no longer claims to cover the vector. The Zygisk backend likewise decided from the kernel version and stayed silent where that assumption was wrong; it now measures what the running kernel answers for an interface that does not exist and gives a hidden one exactly the same answer.",
+              "ru": "Вектор привязки сокета к интерфейсу снова закрыт на ядрах ниже 5.9. Ядерные бэкенды ставили хук только на ядра 5.7–5.8, а в остальных случаях полагались на то, что ядро само отвергнет привязку без прав, чего сборка LineageOS 5.4 не делала; теперь нужная функция ищется по имени в символах ядра, а если её нет вовсе, бэкенд больше не отчитывается о защите этого вектора. Zygisk-бэкенд так же решал по версии ядра и молчал там, где это предположение не выполнялось; теперь он измеряет, что работающее ядро отвечает на несуществующий интерфейс, и отдаёт скрытому ровно такой же ответ."
+            },
+            {
+              "en": "The Zygisk backend no longer risks crashing a target app that passes a bad pointer to an interface ioctl. The interface name is now read through the same fault-contained path the setsockopt hook uses, so such a call gets the kernel's own EFAULT instead of a segfault inside the app.",
+              "ru": "Zygisk-бэкенд больше не может уронить целевое приложение, если оно передаёт некорректный указатель в ioctl по интерфейсу. Имя интерфейса читается тем же защищённым от сбоя способом, что и в хуке setsockopt, поэтому такой вызов получает штатный EFAULT от ядра, а не segfault внутри приложения."
+            },
+            {
+              "en": "Debug bundles from phones with very many apps are complete again. The per-user app scan could use up the whole time budget, and everything after it — the network and routing sections a connectivity report actually needs — was cut off. Those sections are now collected first, and the budget is larger.",
+              "ru": "Отладочные бандлы с телефонов с большим числом приложений снова собираются целиком. Сканирование приложений по каждому профилю могла съесть весь отведённый лимит времени, и всё, что шло после неё — секции по сети и маршрутизации, ради которых отчёт и собирают, — обрезалось. Теперь эти секции собираются первыми, а лимит увеличен."
+            },
+            {
+              "en": "Turning Debug logging off now takes effect in the LSPosed hooks without a reboot. The flag was refreshed only by a filesystem watcher, and when that watcher stopped delivering events the hooks kept writing to logcat for as long as the device stayed up.",
+              "ru": "Выключение отладочного лога теперь доходит до LSPosed-хуков без перезагрузки. Раньше флаг обновлялся только по событию файловой системы, и если это событие терялось, хуки продолжали писать в logcat до перезагрузки устройства."
+            },
+            {
+              "en": "Distinguish carrier IMS tunnels from active user VPNs in diagnostics, and check root-tunnel routing without changing interface hiding.",
+              "ru": "Диагностика отличает операторские IMS-туннели от пользовательского VPN и проверяет маршруты root-туннелей без изменения скрытия интерфейсов."
+            },
+            {
+              "en": "Configuration switches now show the requested value and progress immediately, without moving the screen while saving; errors appear as overlays with recovery actions. App edits survive Activity recreation, concurrent writes preserve unrelated fields, and root operations with an unknown outcome pause safely after one automatic recheck.",
+              "ru": "Переключатели конфигурации сразу показывают выбранное положение и прогресс и больше не сдвигают экран при сохранении; ошибки показываются поверх экрана с действиями восстановления. Правки приложений переживают пересоздание Activity, параллельные записи сохраняют несвязанные поля, а операции root с неизвестным результатом безопасно приостанавливаются после одной автоматической перепроверки."
+            },
+            {
+              "en": "The debug-logging banner now points to Settings -> Developer, where the toggle actually is (it said Debugging)",
+              "ru": "Баннер отладочных логов теперь указывает на «Настройки → Для разработчиков», где реально находится переключатель (было «Отладка»)"
+            },
+            {
+              "en": "Detailed diagnostics keep running when you leave the screen or rotate the device, and a retry always starts a fresh run instead of reusing an old failure.",
+              "ru": "Подробная диагностика больше не прерывается при уходе с экрана или повороте устройства, а повтор всегда запускает новую проверку вместо показа старой ошибки."
+            },
+            {
+              "en": "Keep the current tab, nested settings screen, search and filters when Android recreates the activity after rotation or a system theme change.",
+              "ru": "Текущая вкладка, вложенный экран настроек, поиск и фильтры сохраняются при пересоздании Activity после поворота экрана или смены системной темы."
+            },
+            {
+              "en": "The startup loading skeleton now sits inside the real screen with its header and tab bar, so the layout no longer shifts down once the dashboard has loaded.",
+              "ru": "Скелет загрузки при старте теперь показывается внутри настоящего экрана с его шапкой и вкладками, поэтому после загрузки панели содержимое больше не сдвигается вниз."
+            },
+            {
+              "en": "Status banners, icon bubbles and the system-bar icons now follow the in-app theme, so a manual Dark or Light choice no longer drifts to the wrong colors when the system theme differs",
+              "ru": "Статусные баннеры, иконки-пузыри и иконки системных панелей теперь следуют выбранной в приложении теме — ручной выбор Dark/Light больше не съезжает в неправильные цвета, когда системная тема отличается"
+            },
+            {
+              "en": "Agent control can no longer make VPN Hide itself a target of the ports module. That setting rejected the app's own localhost connections, which cut the agent bridge off until the change was reverted by hand, and could crash the app when the bridge's client disconnected mid-request. VPN Hide's own roles are now fixed on every write path, and a client disconnecting mid-request is handled.",
+              "ru": "Agent control больше не может сделать сам VPN Hide целью модуля портов. Такая настройка блокировала localhost-соединения самого приложения, отрезала агентский мост, пока изменение не откатывали вручную, и могла уронить приложение, если клиент моста отключался посреди запроса. Теперь роли самого VPN Hide фиксированы на всех путях записи, а отключение клиента посреди запроса обрабатывается."
+            },
+            {
+              "en": "Error messages after a failed save now appear above the Save / Discard bar and the tab navigation instead of covering them.",
+              "ru": "Сообщения об ошибке после неудачного сохранения теперь показываются над панелью Save / Discard и вкладками, а не поверх них."
+            },
+            {
+              "en": "Legacy VPN network queries now preserve the disconnected VPN type instead of returning null or renaming it to Wi-Fi, avoiding false detection by apps such as older Ruru releases. Diagnostics now check the returned legacy network type and its enumeration as well as connection state; a null reply is reported as inconclusive instead of a successful check.",
+              "ru": "Legacy-запросы VPN-сети теперь сохраняют отключённый тип VPN вместо null или подмены на Wi-Fi, устраняя ложное обнаружение в приложениях вроде старых версий Ruru. Диагностика теперь проверяет тип legacy-сети и её присутствие в списке, а не только состояние подключения; ответ null отмечается как непроверенный результат вместо успешной проверки."
+            },
+            {
+              "en": "Target apps now see a single, consistent network model while the VPN is hidden: the network handle, its capabilities, link properties and legacy NetworkInfo, plus push callbacks and PendingIntents, all describe the physical network behind the VPN, matching what the app sees with no VPN and closing detection that cross-checked these answers against each other. Callback registrations keep their own visible network lifecycle without duplicate events across VPN transitions, and the cover network is chosen with the legacy per-UID blocking policy taken into account.",
+              "ru": "Целевые приложения при скрытом VPN теперь видят согласованную картину сети: дескриптор, его свойства, capabilities и legacy-NetworkInfo, а также push-callback-и и PendingIntent описывают одну физическую сеть за VPN. Это совпадает с тем, что приложение видит без VPN, и закрывает обнаружение, которое сверяло эти ответы между собой. Подписки на события сети сохраняют каждая свою видимую сеть без повторных событий при переключении VPN, а подставляемая сеть выбирается с учётом legacy-ограничений по UID."
+            },
+            {
+              "en": "The Dashboard and Diagnostics now follow VPN changes reliably. Turning the VPN on or off is noticed without a manual refresh, and re-adding VPN Hide to a tunnel (or a tunnel re-established) while the app was in the background re-checks hiding on its own when you return, instead of stopping at \"Re-check needed\" or flashing a re-check state; the Dashboard tiles follow that check. The app no longer depends on network callbacks for this, which its own Java hook hides from it: while it is open it observes its own VPN state directly.",
+              "ru": "Главный экран и диагностика теперь надёжно следят за изменениями VPN. Включение и выключение VPN замечаются без ручного обновления, а если VPN Hide вернули в туннель (или туннель пересоздался), пока приложение было в фоне, при возврате проверка скрытия запускается сама, а не останавливается на «Нужна повторная проверка» и не мигает перепроверкой; плитки на главном экране обновляются вместе с ней. Приложение больше не полагается для этого на сетевые события, которые его собственный Java-хук от него скрывает: пока оно открыто, оно наблюдает своё состояние VPN напрямую."
+            },
+            {
+              "en": "The Dashboard could show the Ports module as inactive, with a warning, after a root snapshot raced another iptables user (netd on a network change, the VPN client). The probe now waits for the xtables lock, and a probe that still could not run shows the module as not verified instead of inactive.",
+              "ru": "Главный экран мог показать модуль Ports как неактивный с предупреждением, если root-снимок совпал с чужим вызовом iptables (netd при смене сети, VPN-клиент). Проба теперь ждёт xtables-lock, а если всё же не смогла выполниться, модуль показывается как «не проверен», а не как неактивный."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.5",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Warn before collecting a debug log or logcat recording while the VPN is off or VPN Hide is not routed through the tunnel — such captures are incomplete and hard to diagnose. Offers to re-check or proceed anyway.",
+              "ru": "Предупреждение перед сбором отладочного лога или записью logcat, если VPN выключен или VPN Hide не пропущен через туннель — такие логи неполные и плохо помогают диагностике. Можно перепроверить или всё равно собрать."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "The VPN-tunnel check is now shared across the whole app — re-checking in one place updates every screen, and Diagnostics now reacts automatically when you turn the VPN on or off.",
+              "ru": "Проверка VPN-туннеля теперь общая для всего приложения: повтор в одном месте обновляет все экраны, а диагностика сама реагирует на включение и выключение VPN."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed the kernel module failing to load on some OEM kernels with a trimmed module symbol table (e.g. Xiaomi HyperOS android12-5.10), where dev_get_by_index_rcu was reported as an unknown symbol; it is now resolved at runtime via kallsyms like path_put, so the module links without a hard reference.",
+              "ru": "Исправлена загрузка модуля ядра на некоторых прошивках производителей с урезанной таблицей символов (например, Xiaomi HyperOS android12-5.10), где символ dev_get_by_index_rcu считался неизвестным: теперь он разрешается во время работы через kallsyms, как и path_put, поэтому модуль компонуется без жёсткой ссылки."
+            },
+            {
+              "en": "Settings switches no longer flicker off/on while a debug log is being collected, and the debug-export sheet no longer keeps a stale collected file when reopened.",
+              "ru": "Переключатели в настройках больше не мигают во время сбора отладочного лога, а окно экспорта при повторном открытии не сохраняет прошлый собранный файл."
+            },
+            {
+              "en": "The app list now loads reliably on devices with many installed apps and/or multiple profiles (common on MIUI/HyperOS). It no longer fails on huge app counts or blocks the whole list demanding you unlock a profile — it shows what it can read and flags any profile it couldn't; settings for un-scanned profiles are preserved.",
+              "ru": "Список приложений теперь надёжно загружается на устройствах с большим числом приложений и/или несколькими профилями (часто на MIUI/HyperOS). Он больше не падает на огромном количестве приложений и не блокирует весь список с требованием разблокировать профиль — показывает то, что удалось прочитать, и помечает непрочитанные профили; их настройки сохраняются."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.4",
+      "sections": [
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "The debug export now bundles a single self-contained diagnostics file (state.json) in the .zip, replacing the old pile of separate text files — one file has everything.",
+              "ru": "Экспорт диагностики теперь кладёт в .zip один самодостаточный файл (state.json) вместо прежнего набора отдельных текстовых файлов — в одном файле всё."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "A hiding module could show a false \"inactive\" on some KernelSU devices when the status probe couldn't read the module's liveness; it now reads \"status not verified\" instead of claiming the module is off.",
+              "ru": "Модуль скрытия мог ложно показываться «неактивным» на некоторых устройствах с KernelSU, когда проба не могла считать состояние; теперь отображается «статус не проверен», а не ложное «неактивен»."
+            },
+            {
+              "en": "KPM: on some kernels built with Clang LTO the IPv6 `/proc/net/ipv6_route` hook could silently fail to install, leaving native hiding partial. It now installs.",
+              "ru": "KPM: на части ядер, собранных с Clang LTO, хук на IPv6 `/proc/net/ipv6_route` мог молча не установиться, из-за чего нативное скрытие было частичным. Теперь ставится."
+            },
+            {
+              "en": "SO_BINDTODEVICE hiding could fail on GKI kernels where the compiler dropped setsockopt's unused level argument, letting a target app still bind a socket to the VPN interface",
+              "ru": "Скрытие SO_BINDTODEVICE могло не срабатывать на части GKI-ядер, где компилятор выкидывал неиспользуемый аргумент level у setsockopt — приложение всё ещё могло привязать сокет к VPN-интерфейсу"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.3",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "The app list no longer fails to load with a \"couldn't read all Android profiles\" error when a profile is legitimately empty — a scan that succeeds (exit 0) with no packages is now accepted, and only a profile whose scan actually errors blocks the list (seen on a Motorola vendor profile that reports zero apps).",
+              "ru": "Список приложений больше не падает с ошибкой «не удалось прочитать все профили Android», когда профиль просто пуст — успешное сканирование (код 0) без приложений теперь принимается, и список блокирует только профиль, чьё сканирование реально завершилось ошибкой (проявлялось на вендорском профиле Motorola, отдающем ноль приложений)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.2",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "KPM: harden the route and interface hooks against vendor kernels whose struct layout differs from the built-in offset table — a mismatched offset now degrades to \"not hidden\" instead of risking an out-of-bounds skb write or a dereference of a bogus device pointer (reported as a spontaneous reboot on a vendor 5.4 kernel).",
+              "ru": "KPM: route- и interface-хуки теперь устойчивы к вендорским ядрам, чей layout структур отличается от встроенной таблицы смещений — неверное смещение приводит к «не скрыто» вместо риска записи за границей skb или разыменования мусорного указателя устройства (проявлялось как самопроизвольная перезагрузка на вендорском ядре 5.4)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.1",
+      "sections": [
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "The KPM (KernelPatch Module) backend is now considered stable — its experimental/beta labels and the \"if something breaks, fall back\" warning cards have been removed.",
+              "ru": "Бэкенд KPM (KernelPatch Module) теперь считается стабильным — убраны пометки «экспериментальный/бета» и предупреждающие карточки «если что-то сломается, откатитесь»."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "A freshly installed native module (kmod/KPM) that is only waiting for its first reboot now shows \"Installed, reboot needed\" instead of a misleading \"installation corrupted — reinstall\" error.",
+              "ru": "Свежеустановленный нативный модуль (kmod/KPM), которому нужна лишь первая перезагрузка, теперь показывает «Установлен, нужна перезагрузка» вместо вводящей в заблуждение ошибки «установка повреждена — переустановите»."
+            },
+            {
+              "en": "Kernel module (.ko) no longer fails to load on OEM kernels that don't export path_put (e.g. some OnePlus android14-6.1 builds), where the backend showed as installed but inactive with a \"missing vpnhide_kmod.ko\" error.",
+              "ru": "Модуль ядра (.ko) больше не отказывается загружаться на прошивках, где ядро не экспортирует path_put (например, некоторые сборки OnePlus android14-6.1) — раньше бэкенд отображался как установленный, но неактивный, с ошибкой об отсутствии vpnhide_kmod.ko."
+            },
+            {
+              "en": "Port-hiding activation no longer fails when another process (netd, an OEM firewall) briefly holds the iptables lock — the activator now waits for the lock instead of aborting the whole apply.",
+              "ru": "Активация скрытия портов больше не срывается, когда блокировку iptables на мгновение держит другой процесс (netd, фаервол прошивки) — активатор теперь ждёт освобождения блокировки, а не прерывает всю настройку."
+            },
+            {
+              "en": "When the KPM backend is installed but the kernel has no live KernelPatch runtime to load it (detected via `kpatch hello`, the same check KPatch-Next uses), the dashboard now tells you to install the KPatch-Next-Module and patch your kernel from its interface — or use APatch/FolkPatch — instead of a cryptic \"kpatch CLI not found — reinstall the zip\" error.",
+              "ru": "Когда KPM установлен, но у ядра нет живого runtime KernelPatch для его загрузки (определяется через `kpatch hello` — так же, как это делает KPatch-Next), на обзоре теперь предлагается установить KPatch-Next-Module и пропатчить ядро в его интерфейсе — или использовать APatch/FolkPatch — вместо непонятной ошибки «kpatch CLI not found — переустановите zip»."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.2.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Selected apps can no longer bind sockets to hidden VPN interfaces through SO_BINDTODEVICE or SO_BINDTOIFINDEX on the kernel backends, with a best-effort libc fallback for Zygisk-only installs.",
+              "ru": "Выбранные приложения больше не могут привязать сокет к скрытому VPN-интерфейсу через SO_BINDTODEVICE или SO_BINDTOIFINDEX в ядерных бэкендах; для установок только с Zygisk есть best-effort fallback на уровне libc."
+            },
+            {
+              "en": "KPM supports Android 4.9 kernels, with the matching in-app installation recommendation; legacy 4.14/4.19 validation moved to pinned AOSP common reference kernels.",
+              "ru": "KPM поддерживает Android-ядра 4.9, в приложении появилась соответствующая рекомендация по установке; проверка legacy-ядер 4.14/4.19 переведена на закреплённые эталонные ядра AOSP common."
+            },
+            {
+              "en": "Zygisk now hides VPN routing policy rules (ip rule / RTM_GETRULE) from target apps — a detection vector that previously only the kernel backends (.ko / KPM) covered, so Zygisk-only devices leaked it.",
+              "ru": "Zygisk теперь скрывает правила маршрутизации VPN (ip rule / RTM_GETRULE) от целевых приложений — этот вектор раньше закрывали только модули уровня ядра (.ko / KPM), поэтому на устройствах только с Zygisk он утекал."
+            },
+            {
+              "en": "Simplified Chinese (zh-rCN) app translation and a Chinese README.",
+              "ru": "Перевод приложения на упрощённый китайский (zh-rCN) и китайский README."
+            },
+            {
+              "en": "The Dashboard shows a one-time support request once hiding is confirmed working, with Support and Hide.",
+              "ru": "На обзоре появляется разовая просьба о поддержке — когда скрытие действительно работает, с кнопками «Поддержать» и «Скрыть»."
+            },
+            {
+              "en": "The minimum supported Android version is now 9 (API 28).",
+              "ru": "Минимальная поддерживаемая версия Android — теперь 9 (API 28)."
+            },
+            {
+              "en": "Optional filesystem path hiding for VPN interfaces under sysfs and /proc/sys/net, on all three native backends. It is an explicit opt-in: the UI warns about the possible slowdown and shows whether the reboot has taken effect. kmod and KPM apply it after a reboot and install no VFS hooks at all while it is off; Zygisk covers it best-effort in-process, filtering both libc readdir and raw getdents64 so native and Rust callers cannot enumerate those directories either.",
+              "ru": "Опциональное скрытие путей VPN-интерфейсов в sysfs и /proc/sys/net — на всех трёх нативных бэкендах. Включается осознанно: интерфейс предупреждает о возможном замедлении и показывает состояние применения после перезагрузки. В kmod и KPM оно применяется после перезагрузки, а пока выключено, VFS-хуки не ставятся вовсе; Zygisk закрывает это best-effort внутри процесса, фильтруя и readdir из libc, и сырой getdents64, так что перечислить эти каталоги не смогут ни нативные, ни Rust-приложения."
+            },
+            {
+              "en": "Settings has a \"Support the project\" entry with Boosty and crypto donation options.",
+              "ru": "В настройках появился пункт «Поддержать проект» с донатами через Boosty и криптовалюту."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "The GKI kernel module stays loaded until reboot, matching the Magisk, KernelSU, and APatch module lifecycle.",
+              "ru": "Модуль ядра GKI остаётся загруженным до перезагрузки — так же, как устроен жизненный цикл модулей Magisk, KernelSU и APatch."
+            },
+            {
+              "en": "Detailed diagnostics headlines how many vectors are hidden vs leaking instead of a misleading passed-count.",
+              "ru": "Подробная диагностика показывает, сколько векторов скрыто и сколько утекает, вместо обманчивого счётчика пройденных проверок."
+            },
+            {
+              "en": "Diagnostics debug export now records each check's full outcome (leak / hidden by backend / hidden by SELinux) and the root ground-truth behind it, plus each layer's verdict and a machine-readable diagnostics.json — instead of a plain pass/fail list.",
+              "ru": "Экспорт диагностики теперь фиксирует по каждой проверке полный исход (утечка / скрыто бэкендом / скрыто SELinux) и данные от root, на которых он основан, а также вердикт каждого слоя и машиночитаемый diagnostics.json — вместо простого списка pass/fail."
+            },
+            {
+              "en": "The native backend target limit is raised from 64 to 160 UIDs, while oversized KPM control payloads stay fail-safe.",
+              "ru": "Лимит целей нативных бэкендов поднят с 64 до 160 UID; слишком большие управляющие сообщения KPM по-прежнему безопасно отклоняются."
+            },
+            {
+              "en": "The app now blocks Native selections beyond 159 resolved app UIDs, reserves one backend slot for VPN Hide, and prevents secondary-profile copies from changing the shared configuration.",
+              "ru": "Приложение теперь не позволяет выбрать для Native больше 159 UID приложений, резервирует одно место бэкенда для VPN Hide и запрещает копиям в дополнительных профилях изменять общую конфигурацию."
+            },
+            {
+              "en": "Diagnostics no longer treats detection vectors that no active backend can cover on this device as errors: the Dashboard stays clean when the active module hides everything it can, and such vectors are shown neutrally (\"not covered\") in the detailed breakdown instead of as red leaks.",
+              "ru": "Диагностика больше не считает ошибкой способы обнаружения, которые не может закрыть ни один активный модуль на этом устройстве: на дашборде чисто, когда модуль скрывает всё, что в его силах, а такие векторы показаны нейтрально («Вне зоны») в подробной диагностике, а не как красные утечки."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "VPN interfaces named for Tailscale, ZeroTier, and Hurricane Electric IPv6 tunnels are now hidden consistently across every backend.",
+              "ru": "VPN-интерфейсы с именами Tailscale, ZeroTier и IPv6-туннелей Hurricane Electric теперь одинаково скрываются во всех бэкендах."
+            },
+            {
+              "en": "Stale SIOCGIFCONF buffer entries are cleared, so apps cannot recover hidden VPN interface names past the returned length.",
+              "ru": "Остаточные записи в буфере SIOCGIFCONF очищаются, так что приложения не могут вычитать имена скрытых VPN-интерфейсов за пределами возвращённой длины."
+            },
+            {
+              "en": "Apps in a user profile the system leaves nameless (cloned apps, private space) are labelled by profile type in the Hiding list instead of a bare user ID — rows like \"Beeline (10)\" read as leftovers from an already uninstalled app.",
+              "ru": "Приложения из профилей, которым система не задаёт имя (клоны, приватное пространство), в списке «Скрытие» подписываются типом профиля, а не голым номером пользователя: строки вида «билайн (10)» читались как остатки уже удалённого приложения."
+            },
+            {
+              "en": "The Dashboard no longer says the VPN is off when a diagnostics run actually failed (root dropped); it shows a distinct retry prompt.",
+              "ru": "Дашборд больше не пишет, что VPN выключен, когда прогон диагностики на самом деле не удался (пропал root) — показывается отдельная подсказка с повтором."
+            },
+            {
+              "en": "Apps from work, private, clone, and secondary profiles no longer go missing from the Hiding list on ROMs with incomplete multi-user package enumeration.",
+              "ru": "Приложения из рабочего профиля, приватного пространства, профилей-клонов и дополнительных пользователей больше не пропадают из списка «Скрытие» на прошивках с неполным перечислением пакетов."
+            },
+            {
+              "en": "KPM rejects unvalidated kernel families before loading and reports the exact incompatibility in the app, and uses raw user-copy routines only where the kernel or hardware PAN makes them safe.",
+              "ru": "KPM отклоняет непроверенные семейства ядер до загрузки и показывает в приложении точную причину несовместимости, а низкоуровневое копирование пользовательской памяти использует только там, где ядро или аппаратный PAN делают это безопасным."
+            },
+            {
+              "en": "KPM telemetry now reports failed userspace copies instead of returning a false successful byte count.",
+              "ru": "Телеметрия KPM теперь сообщает об ошибке копирования в userspace вместо ложного успешного количества байт."
+            },
+            {
+              "en": "Concurrent KPM configuration updates now use a race-free snapshot protocol.",
+              "ru": "Одновременные обновления конфигурации KPM теперь применяются через снимок без гонок."
+            },
+            {
+              "en": "Malformed custom port policies no longer expand into all-port blocking.",
+              "ru": "Повреждённые правила портов больше не превращаются в блокировку всех портов."
+            },
+            {
+              "en": "The app now detects when vpnhide.kpm was installed by itself instead of the complete KPM module ZIP and explains how to repair the installation.",
+              "ru": "Приложение теперь определяет, когда vpnhide.kpm установлен отдельно вместо полного ZIP-модуля KPM, и объясняет, как исправить установку."
+            },
+            {
+              "en": "The Dashboard and Diagnostics screens now agree on why a check is blocked, and a pending self-restart is shown ahead of a VPN-off prompt.",
+              "ru": "Дашборд и экран диагностики теперь согласованно объясняют, почему проверка заблокирована, а необходимость перезагрузки показывается раньше подсказки о выключенном VPN."
+            },
+            {
+              "en": "The Hiding screen now warns after Save when the native backend's resolved UID limit leaves some selected app profiles without Native protection.",
+              "ru": "Экран «Скрытие» теперь предупреждает после сохранения, если лимит найденных UID Native-бэкенда оставил часть выбранных профилей приложений без Native-защиты."
+            },
+            {
+              "en": "A target list that exceeds KernelPatch's 1024-byte control buffer is now rejected with a clear capacity error — by the activator before it is sent, and by the kernel and KPM backends on receipt — instead of being silently truncated, which could leave some selected apps unprotected.",
+              "ru": "Список целей, не помещающийся в 1024-байтный управляющий буфер KernelPatch, теперь отклоняется с понятной ошибкой лимита — активатором до отправки и бэкендами kmod и KPM при приёме — вместо молчаливой обрезки, из-за которой часть выбранных приложений могла остаться без защиты."
+            },
+            {
+              "en": "Native backend statistics no longer stop at a fixed KPM or kernel-module output buffer; a readout that does hit the limit ends on a complete record and is marked partial instead of being counted as whole.",
+              "ru": "Статистика нативных бэкендов больше не обрывается на фиксированном буфере KPM или модуля ядра, а если предел всё-таки достигнут — выгрузка заканчивается на границе записи и помечается неполной, а не считается целой."
+            },
+            {
+              "en": "VPN Hide no longer targets packages that share a platform identity such as android.uid.system. Selecting one used to write a rule against every system component running under that same UID, which could break connectivity; vendor-preinstalled apps have ordinary app UIDs and are unaffected.",
+              "ru": "VPN Hide больше не берёт в цели пакеты, делящие системную личность вроде android.uid.system. Раньше выбор такого приложения означал правило для всех системных компонентов под тем же UID и мог оборвать связь; предустановленных производителем приложений это не касается — у них обычные UID."
+            },
+            {
+              "en": "The Dashboard detects missing or non-executable module activators directly, and Save reports a corrupted module bundle instead of silently skipping it.",
+              "ru": "Дашборд напрямую обнаруживает отсутствующие или неисполняемые активаторы модулей, а сохранение сообщает о повреждённом комплекте модуля вместо молчаливого пропуска."
+            },
+            {
+              "en": "Zygisk native mode now works in 32-bit app processes: the module ships an armeabi-v7a build alongside arm64-v8a (previously NeoZygisk failed to load it into processes forked from zygote32, e.g. on Samsung devices).",
+              "ru": "Нативный режим Zygisk теперь работает в 32-битных процессах приложений: модуль включает сборку armeabi-v7a наряду с arm64-v8a (раньше NeoZygisk не мог загрузить его в процессы, форкнутые из zygote32, например на устройствах Samsung)."
+            },
+            {
+              "en": "Diagnostics no longer reports an unobservable check as a pass or a leak: a push-callback that never arrives and a network-interface enumeration that throws are now shown as \"not measured\" instead of a misleading green or red verdict.",
+              "ru": "Диагностика больше не выдаёт неизмеримую проверку за успех или утечку: не пришедший push-колбэк и упавшее перечисление сетевых интерфейсов теперь показываются как «не измерено», а не как ложный зелёный или красный вердикт."
+            },
+            {
+              "en": "KPM backend now hides ioctl(SIOCGIFINDEX) interface-index probes (used by if_nametoindex), closing a VPN-presence leak that the .ko and Zygisk backends already blocked.",
+              "ru": "KPM-бэкенд теперь скрывает запросы индекса интерфейса через ioctl(SIOCGIFINDEX) (их использует if_nametoindex) — закрыта утечка присутствия VPN, которую бэкенды .ko и Zygisk уже блокировали."
+            },
+            {
+              "en": "The app no longer fails to load its state when a config file lacks a trailing newline.",
+              "ru": "Приложение больше не перестаёт загружать своё состояние, если у файла конфигурации нет завершающего перевода строки."
+            },
+            {
+              "en": "Zygisk no longer leaks hidden VPN interfaces through scatter/gather netlink reads.",
+              "ru": "Zygisk больше не раскрывает скрытые VPN-интерфейсы при чтении netlink через scatter/gather."
+            }
+          ]
+        },
+        {
+          "type": "removed",
+          "items": [
+            {
+              "en": "The obsolete decimal KPM load-argument format is gone; load-time configuration now uses the control v2 snapshot.",
+              "ru": "Устаревший десятичный формат аргументов загрузки KPM убран; конфигурация при загрузке использует снимок control v2."
+            },
+            {
+              "en": "The retired pre-v1.0 per-backend storage migration is gone; the canonical JSON config is now the only configuration source.",
+              "ru": "Устаревшая миграция хранилища времён до 1.0 убрана; канонический JSON-конфиг — единственный источник настроек."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.1.1",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed incomplete VPN hiding on some devices and firmwares (notably many MediaTek-based and custom OEM ROMs), where several app-side checks could still detect the tunnel through legacy connectivity APIs.",
+              "ru": "Исправлено неполное скрытие VPN на части устройств и прошивок (в частности, многие на MediaTek и кастомные OEM-прошивки): отдельные проверки со стороны приложений всё ещё видели туннель через устаревшие сетевые API."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Detailed diagnostics can export a separate opt-in ZIP with active kernel boot images and partition metadata.",
+              "ru": "Подробная диагностика теперь умеет отдельно экспортировать ZIP с активными образами boot-разделов ядра и метаданными разделов."
+            },
+            {
+              "en": "The dashboard now diagnoses a KPM install stuck without loading (corrupted activator or a generic activator failure), showing which one and how to fix it — previously it silently sat inactive with no explanation.",
+              "ru": "Дашборд теперь диагностирует KPM, который установлен, но не загрузился (повреждён активатор или его сбой по другой причине), и показывает, что именно случилось и как это исправить — раньше он просто оставался неактивным без объяснений."
+            },
+            {
+              "en": "The dashboard now shows the installed kernel module's GKI variant on its card, and update warnings for an outdated kmod name the exact recommended zip to grab — so updating over an old kmod install no longer means guessing which variant you originally flashed.",
+              "ru": "Дашборд теперь показывает GKI-вариант установленного модуля ядра прямо на карточке, а предупреждение об устаревшей версии kmod называет конкретный рекомендуемый zip-файл — обновление старого kmod больше не требует угадывать, какой вариант был установлен изначально."
+            },
+            {
+              "en": "Diagnostics now checks that VPN Hide itself is routed through your VPN; if it has been split-tunnelled out, it asks you to add it to the tunnel instead of running meaningless checks.",
+              "ru": "Диагностика теперь проверяет, что сам VPN Hide идёт через ваш VPN; если он выведен из туннеля сплит-туннелем, приложение просит добавить его в туннель вместо бессмысленных проверок."
+            },
+            {
+              "en": "Diagnostics now includes an RTM_GETRULE check that detects a VPN leaking through per-app policy routing rules.",
+              "ru": "В диагностику добавлена проверка RTM_GETRULE: она ловит VPN, который выдают правила policy routing для отдельных приложений."
+            },
+            {
+              "en": "Settings now has a full Hidden apps page that shows automatic app-hiding matches, manual hidden apps, and per-app auto-hide exclusions.",
+              "ru": "В настройках появилась полноценная страница скрытых приложений: она показывает автоматические совпадения, скрытые вручную приложения и исключения автоскрытия для отдельных пакетов."
+            },
+            {
+              "en": "The dashboard now offers one-tap module downloads: a button to grab the exact recommended zip from the latest release (plus a link to all releases), and a download button on outdated-version and wrong-variant module warnings.",
+              "ru": "На дашборде появилось скачивание модулей в один тап: кнопка для загрузки точного рекомендованного zip из последнего релиза (плюс ссылка на все релизы) и кнопка скачивания в предупреждениях об устаревшей версии и неверном варианте модуля."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Debug bundles now include a best-effort boot logcat excerpt for LSPosed and Vector attach diagnostics.",
+              "ru": "Диагностические архивы теперь по возможности включают фрагмент logcat после загрузки для диагностики подключения LSPosed и Vector."
+            },
+            {
+              "en": "Debug exports now include richer device, module and backend diagnostics, including decoded hook status/counter reports for KPM, Zygisk, LSPosed and Ports live state.",
+              "ru": "Диагностический архив теперь включает больше сведений об устройстве, модулях и бэкендах, включая расшифрованный отчёт о статусе хуков/счётчиках и live state KPM, Zygisk, LSPosed и Ports."
+            },
+            {
+              "en": "Default debug APK is now R8-shrunk; use rawDebug for the old unminified debug build.",
+              "ru": "Обычный debug APK теперь проходит R8/shrink; для прежней unminified debug-сборки используйте rawDebug."
+            },
+            {
+              "en": "Full system logcat recording now saves a diagnostic ZIP with device, backend, kernel, config, dmesg, and debug-capture context.",
+              "ru": "Запись полного системного logcat теперь сохраняет диагностический ZIP с информацией об устройстве, бэкендах, ядре, конфигурации, dmesg и состоянии debug-capture."
+            },
+            {
+              "en": "Diagnostics now probes the legacy getNetworkInfo(TYPE_VPN) API and drops the uninformative system-proxy check.",
+              "ru": "Диагностика теперь проверяет легаси-API getNetworkInfo(TYPE_VPN) и больше не показывает неинформативную проверку системного прокси."
+            },
+            {
+              "en": "Java-level diagnostics now attribute who hid the VPN (hidden by the backend, or a leak) like the native checks, instead of a bare clean/fail.",
+              "ru": "Java-проверки в диагностике теперь показывают, кто скрыл VPN (скрыто бэкендом или утечка), как и нативные, — вместо простого «чисто/провал»."
+            },
+            {
+              "en": "The detailed diagnostics screen now shows who hid the VPN on each check — the backend, SELinux, or nothing to hide — instead of a bare pass/fail.",
+              "ru": "Экран подробной диагностики теперь показывает, кто скрыл VPN в каждой проверке — бэкенд, SELinux или скрывать нечего — вместо простого «пройдено/провал»."
+            },
+            {
+              "en": "Compact single-row app bar (logo, title and actions on one line) that scales the brand down on very narrow screens; Apps-list filters moved out of the top-bar menu into chips above the list.",
+              "ru": "Компактная однострочная шапка (логотип, заголовок и кнопки в одну строку), бренд ужимается на очень узких экранах; фильтры списка приложений вынесены из меню шапки в чипы над списком."
+            },
+            {
+              "en": "On large screens the Dashboard expands its header into a larger brand and animates back to the compact bar when you switch tabs.",
+              "ru": "На больших экранах шапка Dashboard раскрывается в крупный бренд и плавно возвращается к компактной строке при переключении вкладок."
+            },
+            {
+              "en": "The detailed diagnostics screen now shows what root saw on each native check next to the app's own read, and marks 'nothing to hide' distinctly from a backend win — so a SELinux-blocked check that has nothing to leak explains itself instead of looking protected.",
+              "ru": "Экран подробной диагностики теперь показывает, что видит root по каждой нативной проверке, рядом с чтением самого приложения, и отличает «нечего скрывать» от заслуги бэкенда — так SELinux-заблокированная проверка, где скрывать нечего, объясняет себя, а не выглядит «защищённой»."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Auto-hidden VPN apps are now re-detected on startup and when you tap Refresh, so a VPN app installed after the app list was cached gets hidden from detector apps without re-saving the hiding list.",
+              "ru": "Список автоматически скрываемых VPN-приложений теперь обновляется при запуске и по кнопке «Обновить»: VPN-приложение, установленное уже после загрузки списка, прячется от приложений-детекторов без повторного сохранения на вкладке «Скрытие»."
+            },
+            {
+              "en": "Dashboard now explains inactive Ports rules using the portshide load_status.",
+              "ru": "Dashboard теперь объясняет неактивные правила Ports через portshide load_status."
+            },
+            {
+              "en": "Diagnostic captures now restore temporary debug logging reliably after errors, cancellation, or overlapping captures.",
+              "ru": "Диагностические сборы теперь надежно восстанавливают временное отладочное логирование после ошибок, отмены или параллельных сборов."
+            },
+            {
+              "en": "Portshide diagnostics now record the latest apply status and command output.",
+              "ru": "Диагностика portshide теперь сохраняет последний статус применения правил и вывод команд."
+            },
+            {
+              "en": "Dashboard native/Java level tiles no longer mislabel an unloaded backend as \"Partial\" or a mostly-working layer as \"Not working\": each layer now reads OK / Partial / Not active, judged by what actually hid the VPN.",
+              "ru": "Плитки нативного и Java уровня на дашборде больше не показывают незагруженный бэкенд как «Частично», а в основном рабочий слой — как «Не работает»: уровень теперь честно оценивается OK / Частично / Не активен по тому, что реально спрятало VPN."
+            },
+            {
+              "en": "KPM activation now works on FolkPatch/APatch setups that expose the trusted su KernelPatch control token, without requiring users to save a SuperKey when the runtime already grants it.",
+              "ru": "Активация KPM теперь работает на FolkPatch/APatch-системах с доверенным su-токеном управления KernelPatch: сохранять SuperKey больше не требуется, если runtime уже выдаёт такой доступ."
+            },
+            {
+              "en": "Protection search now closes on back, and unsaved app role toggles no longer move rows between groups before Save.",
+              "ru": "Поиск на вкладке защиты теперь закрывается по кнопке назад, а несохранённые переключения ролей больше не перемещают приложения между группами до нажатия Save."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "New KPM (KernelPatch Module) native backend (beta): hides VPN interfaces — and the VPN server's public host-route — on non-GKI and module-signing-locked kernels (4.14 through 6.12). It flashes as a Magisk/KernelSU-Next/APatch module that loads at boot and applies your targets automatically (under APatch it waits for the superkey from the app).",
+              "ru": "Добавлен нативный бэкенд KPM (KernelPatch Module, бета): скрывает VPN-интерфейсы — и публичный host-route VPN-сервера — на non-GKI и заблокированных по подписи модулей ядрах (4.14–6.12). Поставляется как прошиваемый модуль Magisk/KernelSU-Next/APatch: загружает KernelPatch-модуль при старте системы и сам применяет ваши цели (под APatch ожидает суперключ из приложения)."
+            },
+            {
+              "en": "New Statistics tab: a per-app view of which apps probe for the VPN and how, with app icons and names like the Hiding tab, and a tap-through per-hook breakdown that explains each detection method. Capture sessions surface probes live while you use a target app, and stopping a session keeps its results on screen for review.",
+              "ru": "Новая вкладка «Статистика»: разбивка по приложениям — кто и какими способами проверяет VPN, с иконками и названиями приложений, как на вкладке «Скрытие», и детальной расшифровкой по хукам с объяснением каждого способа детекта. В режиме сессии захвата пробы появляются автоматически, пока вы пользуетесь целевым приложением, без ручного обновления, а после остановки сессии её результаты остаются на экране для изучения."
+            },
+            {
+              "en": "Per-app hook selection: choose which Java and native hooks apply to each protected app, grouped by detection method with an explanation of what each method is and how an app uses it to detect a VPN. Full role labels (Java / Native / Apps / Ports) are shown by default.",
+              "ru": "Выбор Java- и нативных хуков отдельно для каждого защищаемого приложения: хуки сгруппированы по способам детекта, с пояснением, что это за способ и как приложение через него определяет VPN. Полные названия ролей (Java / Native / Apps / Ports) показываются по умолчанию."
+            },
+            {
+              "en": "The dashboard now explains more failure modes instead of surfacing raw errors: a kernel that rejects the module because it enforces module signatures (EKEYREJECTED — it recommends KernelSU Next), a KPM installed but waiting for the APatch superkey, and a hiding layer that is active while some of its runtime checks still fail (a Details button opens the full diagnostics). A fresh install with no targets now reads as guidance rather than an error. It also detects private AOSP fields broken by a new Android release at install time, listing the affected fields and Android SDK so you can file a bug.",
+              "ru": "Дашборд теперь поясняет больше причин сбоя вместо непонятных ошибок: модуль ядра отклонён из-за обязательной подписи модулей (EKEYREJECTED — рекомендуется KernelSU Next); KPM установлен, но неактивен и ждёт суперключ APatch; слой скрытия активен, но часть его проверок не проходит — тогда показывается предупреждение с кнопкой «Подробности», открывающей полную диагностику. Свежая установка без выбранных целей теперь показывается как подсказка, а не ошибка. При установке также проверяются приватные AOSP-поля: если новая версия Android их переименовала или сменила тип, дашборд показывает ошибку со списком сломанных полей и версией Android, чтобы можно было завести issue."
+            },
+            {
+              "en": "App hiding gains an advanced manual picker for choosing which apps to hide, automatic hiding of installed VPN apps via configurable heuristics, cleanup of configured apps that are no longer available, and plaintext export of the package list.",
+              "ru": "В «Скрытии» появились расширенный ручной выбор приложений для скрытия, автоматическое скрытие установленных VPN-приложений по настраиваемым эвристикам, очистка недоступных настроенных приложений и текстовый экспорт списка пакетов."
+            },
+            {
+              "en": "Settings can now export and import the full canonical JSON configuration, so you can back up or move your entire setup as a single file.",
+              "ru": "В настройках теперь можно экспортировать и импортировать полный канонический JSON-конфиг — весь набор настроек сохраняется и переносится одним файлом."
+            },
+            {
+              "en": "Add a Settings reset button that removes the config, state and target files VPN Hide writes to the device, so nothing is left orphaned after you uninstall the app and its modules.",
+              "ru": "Кнопка сброса в настройках удаляет файлы конфигурации, состояния и целей, которые VPN Hide создаёт на устройстве, чтобы после удаления приложения и модулей не оставалось бесхозных файлов."
+            },
+            {
+              "en": "Optional daily background update check that notifies you when a new version is available.",
+              "ru": "Добавлена опциональная ежедневная фоновая проверка обновлений с уведомлением о выходе новой версии."
+            },
+            {
+              "en": "Configure which localhost port ranges the Ports hiding role blocks.",
+              "ru": "Настройка диапазонов localhost-портов, которые блокирует роль Ports."
+            },
+            {
+              "en": "New Community & feedback screen gathers the author's contacts (GitHub, Telegram, 4PDA) in one place.",
+              "ru": "Новый экран «Сообщество и обратная связь» собирает контакты автора (GitHub, Telegram, 4PDA) в одном месте."
+            },
+            {
+              "en": "Experimental local HTTP bridge with a host MCP server for adb-driven app-state and hiding management. Off by default; enable it under Settings → Developer → Agent control.",
+              "ru": "Экспериментальный локальный HTTP-мост и MCP-сервер на хосте для управления состоянием приложения и скрытием через adb. Выключен по умолчанию; включается в Настройки → Для разработчиков → Agent control."
+            },
+            {
+              "en": "Native libraries now align their LOAD segments on 16 KiB, so they load cleanly on 16 KiB-page devices such as Pixel 8 Pro on Android 16 and future hardware, without the \"ELF LOAD not aligned\" warning at app start.",
+              "ru": "Native-библиотеки теперь выровнены на 16 КиБ и без ошибок загружаются на устройствах с 16 КиБ-страницами — например, на Pixel 8 Pro с Android 16 и будущем железе, — больше нет предупреждения «сегмент LOAD не выровнен» при старте приложения."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Redesigned the app with a Material 3 Expressive UI: grouped cards across Dashboard, Hiding, Diagnostics, and Settings, an at-a-glance status summary, a refreshed top bar and app mark, a proper themed monochrome chameleon icon, haptic and animated navigation, surface colors that avoid overly black Material You backgrounds, and live theme controls for card shadows and animations. The 'Root access required' screen matches the new look and gains a 'Check again' button to re-probe root without reopening the app. The dashboard is decluttered, with low-priority notes shown as neutral info rather than warnings.",
+              "ru": "Переработан интерфейс Android-приложения VPN Hide на Material 3 Expressive: сгруппированные карточки на экранах Обзор, Скрытие, Диагностика и Настройки, общий статус, обновлённая верхняя панель и знак приложения, корректная тематическая монохромная иконка (силуэт хамелеона), тактильная и анимированная навигация, уточнённые цвета поверхностей без чрезмерно чёрных фонов Material You и настройки темы для теней карточек и анимаций. Экран «Требуется root-доступ» обновлён под новый дизайн и получил кнопку «Проверить снова», чтобы перепроверить root, не переоткрывая приложение. Экран «Обзор» расхламлён, а низкоприоритетные заметки показываются как нейтральная информация, а не предупреждения."
+            },
+            {
+              "en": "Reframed the whole app around hiding the VPN: the Dashboard status reads “VPN hidden / VPN visible”, the Protection tab is renamed Hiding, and the Russian and English wording was polished throughout.",
+              "ru": "Всё приложение теперь выстроено вокруг скрытия VPN: статус на «Обзоре» показывает «VPN скрыт / VPN виден», вкладка «Защита» переименована в «Скрытие», а формулировки на русском и английском вычищены по всему интерфейсу."
+            },
+            {
+              "en": "The three Hiding tabs (Tun, App hiding, Ports) are now a single app list: each row carries J/N/A/P toggles (Java, Native, App-hiding, Ports) and one Save applies everything at once, so there's no more hunting an app across tabs or saving three times. Filters keep already-configured apps visible, list sorting is configurable (configured apps first by default), the in-screen help is better formatted, selected apps temporarily missing from the list are preserved on Save, and the list shows a retry card instead of spinning forever if it fails to load.",
+              "ru": "Три вкладки Скрытия (Туннели, Приложения, Порты) объединены в один список приложений: у каждого приложения теперь переключатели J/N/A/P (Java, нативный, скрытие приложений, порты), и одно «Сохранить» применяет всё сразу — больше не нужно искать приложение по трём вкладкам и сохранять трижды. Фильтры больше не скрывают уже настроенные приложения, сортировка списка настраивается (настроенные по умолчанию показываются первыми), улучшено оформление справки, выбранные приложения, временно отсутствующие в списке, не теряются при сохранении, а если список приложений не удалось загрузить, вместо бесконечной загрузки показывается карточка повтора."
+            },
+            {
+              "en": "Diagnostics now lives under Settings, alongside a new Developer section: a debug-logging preference (off by default to keep logcat quiet and save resources; when enabled it turns on verbose kmod dmesg output and LSPosed hook logs, which are also captured in debug exports) plus a toggle to mute version and changelog notices on dev builds. The dashboard now waits for the full protection-check set and shows an in-app loading state instead of holding the splash screen. Diagnostics also shows a distinct checks-failed retry state on a failed run instead of misreporting an active VPN as off.",
+              "ru": "Диагностика перенесена в настройки, рядом с новым разделом «Для разработчиков»: переключатель отладочных логов (выключены по умолчанию, чтобы не засорять logcat и не тратить ресурсы; при включении дают подробные логи модуля ядра в dmesg и логи LSPosed-хуков, которые также попадают в отладочный экспорт) и переключатель, скрывающий уведомления о версиях и changelog на dev-сборках. Обзор теперь ждёт полный набор проверок защиты и при запуске показывает загрузку внутри приложения вместо удержания splash-экрана. Диагностика также показывает отдельный баннер «проверки не выполнились, повторите» при ошибке прогона, а не сообщает ложно, что активный VPN выключен."
+            },
+            {
+              "en": "The Dashboard now models your setup as one Java backend (LSPosed) and one Native backend (kmod, KPM, or Zygisk) instead of a per-module list. It recognizes the new KPM backend and warns when more than one native backend is installed — an error for the kmod+KPM combination, which can freeze the kernel — and KPM reports a truthful conflict status when it stands down for a co-installed kernel module.",
+              "ru": "«Обзор» теперь представляет конфигурацию как один Java-бэкенд (LSPosed) и один нативный бэкенд (kmod, KPM или Zygisk), а не список модулей. Он распознаёт новый бэкенд KPM и предупреждает, когда установлено больше одного нативного бэкенда — для связки kmod+KPM это ошибка, она может подвесить ядро, — а KPM честно сообщает о конфликте, когда отключается из-за уже установленного модуля ядра."
+            },
+            {
+              "en": "On non-GKI kernels (4.14–5.4) the app now recommends the KPM backend (beta) instead of Zygisk.",
+              "ru": "На non-GKI ядрах (4.14–5.4) приложение теперь рекомендует бэкенд KPM (бета) вместо Zygisk."
+            },
+            {
+              "en": "The Zygisk module now appears as VPN Hide (Zygisk) in your root manager.",
+              "ru": "Zygisk-модуль теперь отображается в root-менеджере как «VPN Hide (Zygisk)»."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Closed several Java Connectivity detection vectors so more apps can no longer see the VPN: network-callback pushes (e.g. VTB), getNetworkInfo(TYPE_VPN) (e.g. Улыбка радуги), the legacy NetworkInfo API (getActiveNetworkInfo), and the VPN Network handles from getActiveNetwork/getAllNetworks are now sanitized for target apps. The system_server hooks scrub results through public APIs, so they also cover Android 17, which changed the private fields the old hooks read.",
+              "ru": "Целевые приложения больше не могут обнаружить VPN через Java Connectivity API: теперь скрываются push-данные сетевых колбэков (например, ВТБ), getNetworkInfo(TYPE_VPN) (например, Улыбка радуги), устаревший API NetworkInfo (getActiveNetworkInfo) и VPN-дескрипторы Network из getActiveNetwork/getAllNetworks. Хуки в system_server чистят результаты через публичные API, поэтому работают и на Android 17 (он изменил приватные поля, которые читали старые хуки)."
+            },
+            {
+              "en": "Target apps can no longer detect a hidden VPN by enumerating interfaces or reading routes directly from the kernel. VPN routes — and the physical host-route hints that expose them — are stripped from RTM_GETROUTE netlink dumps (including the FORTIFY'd recvfrom/__recvfrom_chk path) and from /proc/net/ipv6_route, the SIOCGIFCONF buffer-size count trick (ifc_req == NULL) is closed, and tunnels renamed to the kernel-default `if<N>` pattern (issue #86) — along with utun/l2tp/gre and renamed *vpn* interfaces — are recognized and hidden consistently across the kmod, native, and Java backends. Hiding interfaces from RTM_GETLINK dumps also no longer hangs under Permissive SELinux.",
+              "ru": "Целевые приложения больше не могут обнаружить скрытый VPN, перечисляя интерфейсы или читая маршруты напрямую из ядра. VPN-маршруты и физические host-route признаки убираются из netlink-дампов RTM_GETROUTE (включая FORTIFY-обёртки recvfrom/__recvfrom_chk) и из /proc/net/ipv6_route, закрыт трюк с размером буфера SIOCGIFCONF (ifc_req == NULL), а туннели, переименованные в дефолтный для ядра паттерн `if<N>` (issue #86), — как и интерфейсы utun*, l2tp*, gre* и переименованные *vpn*, — распознаются и скрываются одинаково во всех бэкендах: kmod, нативном и Java. Кроме того, дампы RTM_GETLINK со скрытыми интерфейсами больше не зависают при Permissive SELinux."
+            },
+            {
+              "en": "Apps you hide stay invisible to other observer apps while still seeing themselves, and Android 17's PackageManager list wrappers are preserved when hiding packages.",
+              "ru": "Скрытые приложения остаются невидимыми для других приложений-наблюдателей, но видят сами себя; на Android 17 при скрытии пакетов сохраняются обёртки списков PackageManager."
+            },
+            {
+              "en": "A malformed port rule in the stored config no longer discards the whole configuration (which silently disabled every hook), and selected-app UIDs now resolve by literal package match so similarly named packages are never targeted by mistake. The activator also warns on stderr when native targets exceed the 64-target backend cap, instead of silently dropping the highest-UID apps from native protection.",
+              "ru": "Некорректное правило портов в сохранённом конфиге больше не отбрасывает всю конфигурацию (что молча отключало все хуки), а UID выбранных приложений теперь определяются по точному имени пакета, поэтому похожие имена больше не попадают в цели по ошибке. Активатор также предупреждает в stderr, когда нативных целей больше 64 (лимит бэкенда), вместо молчаливого исключения приложений с наибольшим UID из нативной защиты."
+            },
+            {
+              "en": "Fixed the app failing to start with \"Startup preparation failed\" — the root setup command was being flattened to one line, breaking its shell syntax. The failure screen now explains the actual cause (root unavailable, incomplete root data, or a config-write failure) and shows the underlying error detail instead of always telling you to check root permissions.",
+              "ru": "Исправлен запуск приложения с ошибкой «Startup preparation failed» — команда настройки root схлопывалась в одну строку и ломала синтаксис shell. Экран ошибки теперь объясняет настоящую причину (нет root, неполные root-данные или ошибка записи конфига) и показывает техническую деталь ошибки, вместо того чтобы всегда советовать проверить права root."
+            },
+            {
+              "en": "Fixed an out-of-memory crash when running diagnostics with a VPN connected on some kernels: the native netlink interface/route checks now bound their read loop and time out instead of looping until the allocator aborts.",
+              "ru": "Исправлен вылет приложения из-за нехватки памяти при запуске диагностики с подключённым VPN на некоторых ядрах: нативные проверки интерфейсов и маршрутов через netlink теперь ограничивают цикл чтения и завершаются по таймауту вместо зацикливания до аварии аллокатора."
+            }
+          ]
+        },
+        {
+          "type": "security",
+          "items": [
+            {
+              "en": "Localhost port blocking now covers the entire 127.0.0.0/8 loopback range, so a proxy or VPN daemon bound to 0.0.0.0 can no longer be reached through a 127.x.x.x alias.",
+              "ru": "Блокировка localhost-портов теперь покрывает весь диапазон loopback 127.0.0.0/8, поэтому прокси или VPN-демон на 0.0.0.0 больше нельзя достать через алиас 127.x.x.x."
+            },
+            {
+              "en": "LSPosed hides a protected package from getNameForUid / getNamesForUids uid-to-name resolution and scrubs the VPN's DNS servers and tunnel addresses from LinkProperties.",
+              "ru": "LSPosed скрывает защищённый пакет от резолва uid в имя через getNameForUid / getNamesForUids и вычищает DNS-серверы VPN и адреса туннеля из LinkProperties."
+            },
+            {
+              "en": "Zygisk blocks VPN interface-index probes (if_nametoindex / ioctl(SIOCGIFINDEX)) and intercepts /proc/net/{dev,udp,udp6} and /proc/thread-self and task path forms that could reveal a hidden VPN, and no longer reads out of bounds on netlink replies that use MSG_TRUNC.",
+              "ru": "Zygisk блокирует запросы индекса VPN-интерфейса (if_nametoindex / ioctl(SIOCGIFINDEX)) и перехватывает /proc/net/{dev,udp,udp6} и формы путей /proc/thread-self и task, которые могли выдать скрытый VPN; устранён выход за границы буфера при netlink-чтении с флагом MSG_TRUNC."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.7.1",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Expanded Russian app detection: Anixart, ePN Cashback, TNT Premier, Swoo (Кошелёк), Макси, Ростелеком Личный кабинет, Проверка чеков ФНС",
+              "ru": "Расширено определение российских приложений: Anixart, ePN Cashback, ТНТ Premier, Swoo (Кошелёк), Макси, Ростелеком Личный кабинет, Проверка чеков ФНС"
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Reduced APK size by ~93% (47 MB → 3.37 MB) by enabling R8 minification, resource shrinking, and replacing the com.google.android.material dependency with AndroidX SplashScreen; the splash screen now holds through startup until the Dashboard is ready, removing transient loading spinners on cold launch",
+              "ru": "Размер APK уменьшен на ~93% (47 МБ → 3.37 МБ) — включена минификация R8 и шринкинг ресурсов, зависимость com.google.android.material заменена на AndroidX SplashScreen; splash-экран теперь держится всю инициализацию до готовности Dashboard, промежуточные спиннеры при холодном запуске больше не мелькают"
+            },
+            {
+              "en": "Show profile names (Work, Second Space, ...) next to apps installed in other user profiles, instead of raw user IDs",
+              "ru": "Рядом с приложениями, установленными в других профилях, теперь отображается имя профиля (Work, Second Space, …) вместо числового ID"
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Kmod install recommendation no longer falsely pushes users to Zygisk on custom kernels whose `uname -r` lacks the GKI KMI tag (e.g. `android12`, `android13`). The heuristic now matches only the parsed KMI — not the phone's Android OS release, which is an unrelated label — and falls back on kernel series when the KMI is missing: 6.1 / 6.6 / 6.12 each ship a single KMI variant and are still unambiguous; 5.10 and 5.15 each have two candidates, both of which the app now surfaces (primary + alternative), with a dedicated banner when the installed variant fails to load so the user knows to try the other. An active kmod — `/proc/vpnhide_targets` present — also overrides any remaining heuristic-driven warning.",
+              "ru": "Рекомендация установки модуля ядра больше не подталкивает ложно к Zygisk на кастомных ядрах, в `uname -r` которых нет GKI KMI-метки (`android12`, `android13` и т.д.). Эвристика теперь сопоставляет только распарсенный KMI — версия Android OS телефона к этому не относится — и при отсутствии KMI делает fallback по серии ядра: для 6.1, 6.6 и 6.12 существует по одному KMI-варианту, рекомендация однозначна; у 5.10 и 5.15 по два кандидата, приложение теперь показывает оба (основной + альтернативный) и отдельный баннер, когда установленный вариант не загрузился — чтобы было понятно, что нужно попробовать второй. Активный kmod (`/proc/vpnhide_targets` существует) также имеет приоритет над любыми эвристическими предупреждениями."
+            },
+            {
+              "en": "Polish multi-profile app list: the Show system filter now classifies apps installed only in a secondary profile correctly, and the user-ID suffix no longer appears on every row for users without a secondary profile",
+              "ru": "Полировка мультипрофильного списка: фильтр System теперь корректно классифицирует приложения, установленные только во втором пространстве; суффикс user-ID больше не показывается в каждой строке у пользователей без второго пространства"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.7.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Dashboard now splits issues into Errors (red, block protection) and Warnings (amber, setup is suboptimal but working). Four new warnings: kernel supports kmod but only Zygisk is installed; kmod and Zygisk both active simultaneously (means you have to remember per-app Z-off for banking / payment apps that detect Zygisk); debug logging left on; SELinux in Permissive mode (exposes six detection vectors that VPN Hide relies on the kernel to block).",
+              "ru": "Обзор теперь делит проблемы на Ошибки (красные, ломают защиту) и Предупреждения (жёлтые, защита работает, но конфигурация не оптимальная). Четыре новых предупреждения: ядро поддерживает kmod, но установлен только Zygisk; kmod и Zygisk активны одновременно (значит, для каждого банковского или платёжного приложения придётся помнить выключать Z вручную, иначе они его обнаруживают); оставлены включёнными отладочные логи; SELinux в режиме Permissive (открывает шесть векторов детекции, которые должен блокировать)."
+            },
+            {
+              "en": "Debug logging toggle in Diagnostics: off by default — VPN Hide, LSPosed hooks (VpnHide-NC/NI/LP and the package-visibility filter), and zygisk keep logcat near-silent. Start recording and Collect debug log automatically enable verbose logging for the duration of the capture and restore it afterwards, so the toggle is only needed if you want logs emitted continuously outside a capture. Errors always pass through so hook-install failures remain visible.",
+              "ru": "Переключатель отладочных логов в Диагностике: по умолчанию выключен — приложение, хуки LSPosed (VpnHide-NC/NI/LP, фильтр видимости пакетов) и zygisk почти ничего не пишут в logcat. Кнопки «Начать запись» и «Собрать отладочный лог» автоматически включают логирование на время захвата и возвращают состояние обратно, так что переключатель нужен только если вы хотите, чтобы логи писались постоянно, вне сессии захвата. Ошибки всегда видны, чтобы проблемы установки хуков не терялись."
+            },
+            {
+              "en": "Diagnose wrong-variant kmod installs: Dashboard surfaces when the installed kernel module is built for a different GKI variant than your kernel (e.g. android13-5.10 installed on android14-6.1), when your kernel is missing kretprobes, or has no compatible kmod variant at all — and points to the right zip. The same boot-time insmod status is bundled into the Collect debug log zip on the Diagnostics screen for bug reports.",
+              "ru": "Диагностика неправильно установленного kmod: Обзор теперь сообщает, если установленный модуль ядра собран под другой GKI-вариант (например, android13-5.10 при ядре android14-6.1), если ядро без kretprobes или для него нет подходящего варианта kmod вовсе — и указывает правильный zip. Тот же статус insmod при загрузке кладётся в архив «Собрать отладочный лог» на экране Диагностика для багрепортов."
+            },
+            {
+              "en": "Expand Russian-apps filter: Pribyvalka 63, RosDomofon, Drivee, Setka, Twinby, GoodLine (4pda user feedback).",
+              "ru": "Расширен фильтр российских приложений: Прибывалка 63, РосДомофон, Drivee, Сетка, Twinby, GoodLine (по фидбеку пользователя с 4pda)."
+            },
+            {
+              "en": "Expand Russian-apps filter: Youla, Delivery Club, SDEK, Russian Post, Dom.ru, ConsultantPlus, etc. — local retailers, pharmacies, food chains and services.",
+              "ru": "Расширен фильтр российских приложений: Youla, Delivery Club, СДЭК, Почта России, Дом.ру, КонсультантПлюс и т. д. — локальный ритейл, аптеки, рестораны и сервисы."
+            },
+            {
+              "en": "Multi-profile support: VPN Hide now targets every instance of a selected app across user profiles (work profile, MIUI Second Space, Private Space, secondary users). Previously hooks only matched the app in your primary profile — a work-profile Ozon would still see the VPN. Package-to-UID resolution at boot + at Save time now uses 'pm list packages -U --user all' and writes every UID to targets, so all profiles are covered automatically without any UI changes. Fixes the work-profile request in issue #15.",
+              "ru": "Поддержка мультипрофилей: VPN Hide теперь скрывает VPN во всех профилях, где установлено выбранное приложение (рабочий профиль, MIUI Second Space, Private Space, вторичные пользователи). Раньше хуки срабатывали только для копии в основном профиле — Ozon в рабочем профиле продолжал видеть VPN. Резолв имён пакетов в UID при загрузке и при сохранении теперь использует 'pm list packages -U --user all' и пишет все UID-ы в таргеты — все профили покрываются автоматически, UI не меняется. Закрывает запрос про work profile из issue #15."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Changelog entries now live as per-PR Markdown fragments under changelog.d/ instead of a shared JSON section, and CHANGELOG.md is regenerated only at release time, so concurrent PRs no longer conflict on the changelog.",
+              "ru": "Записи changelog теперь лежат пофайлово в changelog.d/ (Markdown-фрагменты) вместо общей секции в JSON, а CHANGELOG.md перегенерируется только при релизе — одновременные PR больше не конфликтуют на changelog."
+            },
+            {
+              "en": "Dashboard no longer re-runs all checks (module detection, kprobes, SELinux, target counts, GitHub update check, etc.) on every tab switch. State is loaded once at startup and cached in RAM; the Refresh button in the top bar forces a reload. Update check is cached for 6 hours and re-runs when the app comes back to the foreground after sitting in the background longer than that — no background jobs, no notifications, just reactive to app lifecycle.",
+              "ru": "Обзор больше не перезапускает все проверки (обнаружение модулей, kprobes, SELinux, счётчики целей, проверка обновлений на GitHub и т. д.) при каждом переключении вкладки. Состояние загружается один раз при старте и кэшируется в памяти; кнопка «Обновить» в верхнем баре принудительно перезагружает. Проверка обновлений кэшируется на 6 часов и перезапускается при возврате приложения из фона, если прошло больше — никаких фоновых задач, никаких уведомлений, только реакция на жизненный цикл приложения."
+            },
+            {
+              "en": "Help text on Protection screens (Tun / Apps / Ports) moved from a hard-to-discover ? icon in the top bar to always-visible collapsible cards at the top of each list. Users who read and understood the hints can collapse them — the state is remembered across app restarts.",
+              "ru": "Подсказки на вкладке Защита (Туннели / Приложения / Порты) переехали из неприметной иконки ? в заголовке в постоянно видимые сворачиваемые карточки над списком. Прочитавшие и понявшие могут свернуть — состояние запоминается между запусками приложения."
+            },
+            {
+              "en": "Installed-app list is now loaded once at app start and cached in RAM, so switching between Protection tabs is instant instead of waiting for the icon+label load every time. Added a refresh button in the top bar to force a reload (also re-reads the per-screen target/observer files).",
+              "ru": "Список установленных приложений теперь загружается один раз при старте и кешируется, так что переключение между вкладками «Защита» происходит мгновенно. Добавлена кнопка «обновить» в верхнем баре для принудительной перезагрузки (заодно перечитывает per-screen файлы целей/наблюдателей)."
+            },
+            {
+              "en": "Diagnostics and Protection tabs now open instantly after the first load. Previously each tab switch re-ran all root-shell probes (module detection, target/observer files, pm lookups, 500ms of check functions), now those results live in process-lifetime caches. Diagnostics specifically: checks run once when VPN is first detected active, then results are fixed for the process — hooks don't change mid-session, so re-running is pointless. When VPN is off, both Dashboard and Diagnostics show a shared \"turn on VPN, then Retry\" banner. Log-capture tools (debug logging toggle, logcat recorder, debug-zip export) are now always visible on Diagnostics, regardless of VPN state.",
+              "ru": "Вкладки «Диагностика» и «Защита» открываются мгновенно после первой загрузки. Раньше каждый переход между вкладками заново гонял все root-запросы (детект модулей, target/observer файлы, pm-запросы, 500мс функций проверки) — теперь результаты живут в кэше до перезапуска процесса. Конкретно по диагностике: проверки запускаются один раз, когда VPN впервые обнаружен активным, дальше результат фиксируется на сессию — хуки не меняются в пределах процесса, прогонять заново бессмысленно. Когда VPN выключен, Обзор и Диагностика показывают общий баннер «включите VPN, нажмите Повторить». Инструменты сбора логов (переключатель отладочных логов, запись logcat, экспорт debug-зипа) теперь всегда доступны на Диагностике, независимо от состояния VPN."
+            },
+            {
+              "en": "Diagnostics tab opens instantly even on the first time you tap it. The cache that stores the protection-check results now starts running in the background as soon as the app launches, instead of waiting for you to navigate to the tab — by the time you switch from Dashboard to Diagnostics, the results are usually already there.",
+              "ru": "Вкладка «Диагностика» открывается мгновенно даже при первом переходе. Кэш с результатами проверок защиты теперь запускается в фоне сразу при старте приложения, а не ждёт пока вы перейдёте на вкладку — к моменту переключения с «Обзор» на «Диагностику» результаты обычно уже готовы."
+            },
+            {
+              "en": "Tun help accordion now spells out which layers need a target-app restart after Save: L (LSPosed) and K (kmod) apply immediately, Z (Zygisk) hooks are per-process so any just-toggled target with Z needs a force-stop + reopen to pick up the change.",
+              "ru": "Аккордеон «Как это работает» на вкладке Tun теперь явно говорит, каким уровням нужен рестарт целевого приложения после Save: L (LSPosed) и K (модуль ядра) применяются мгновенно, Z (Zygisk) per-process — для только что переключённой цели с Z нужен force-stop + повторный запуск, чтобы изменение применилось."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "App Hiding: marking the same app as both H (Hidden) and O (Observer) caused it to crash on startup — the app would query its own PackageInfo, our system_server hook matched it as an observer and stripped its own package from the result, and the framework bailed. Roles are now mutually exclusive: toggling one clears the other, and existing H+O configs are migrated to O-only on first launch.",
+              "ru": "Скрытие приложений: если приложение было отмечено одновременно как H (скрытое) и O (observer), оно падало при запуске — запрашивало свою собственную PackageInfo, наш хук в system_server вырезал его из ответа как наблюдателю, и фреймворк ломался. Роли теперь взаимоисключающие: включение одной сбрасывает другую, а уже сохранённая комбинация H+O автоматически превращается в O при первом запуске."
+            },
+            {
+              "en": "Dashboard now shows a consistent version string for all modules. Kernel-module, Zygisk and Ports module cards used to display the Magisk-style 'vX.Y.Z' from their module.prop, while the LSPosed hook module card showed the Android-style 'X.Y.Z' from the APK's versionName — on the same screen, for the same version number. The 'v' prefix is now stripped at parse time so every card reads 'X.Y.Z' (or 'X.Y.Z-N-gSHA' for dev builds).",
+              "ru": "На панели теперь одинаковый формат версий для всех модулей. Раньше карточки модулей ядра, Zygisk и скрытия портов показывали Magisk-стиль 'vX.Y.Z' из module.prop, а карточка LSPosed-хука — Android-стиль 'X.Y.Z' из versionName APK — на одном экране, для одной и той же версии. Префикс 'v' теперь снимается при парсинге, так что везде показывается 'X.Y.Z' (или 'X.Y.Z-N-gSHA' для dev-сборок)."
+            },
+            {
+              "en": "Dev builds of the app no longer trigger a false 'module version mismatch' warning on the Dashboard. The check now strips the git-describe dev suffix (e.g. 0.6.2-14-g1f2205e vs module 0.6.2) before comparing.",
+              "ru": "Сборки приложения из ветки больше не вызывают ложное предупреждение «версия модуля не совпадает» в Обзоре. Теперь сравнение отбрасывает суффикс git describe (0.6.2-14-g1f2205e → 0.6.2)."
+            },
+            {
+              "en": "Dev builds of the app now correctly receive \"new version available\" notifications. The comparison used to bail on the git-describe suffix (0.6.2-14-gSHA) and silently treat it as \"no update\", so testers running dev APKs never saw release prompts.",
+              "ru": "Dev-сборки приложения теперь корректно получают уведомления о новой версии. Раньше сравнение спотыкалось о git-describe-суффикс (0.6.2-14-gSHA) и молча трактовало это как «обновлений нет», поэтому тестеры на dev-APK не видели релизных уведомлений."
+            },
+            {
+              "en": "Protection toolbar: the filter icon indicator for \"filter is applied\" no longer blends into the topbar background on Material You palettes. Active state is now a FilledIconButton (primary / onPrimary pair, guaranteed contrast) instead of a plain icon tinted with primary on top of primaryContainer.",
+              "ru": "Панель защиты: индикатор активного фильтра на иконке в тулбаре больше не сливается с фоном на Material You палитрах. В активном состоянии вместо подкрашенной иконки теперь заливной FilledIconButton (пара primary / onPrimary, контраст гарантирован)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.6.2",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Full system logcat recording on the Diagnostics screen — Start/Stop an unfiltered capture of all logcat buffers (main/system/crash/events/radio), then Save to a user-picked location via the Storage Access Framework or Share through the system sheet. Useful for submitting diagnostic logs straight from the app without running adb logcat by hand.",
+              "ru": "Запись полного системного logcat на экране диагностики — Start/Stop для нефильтрованной записи всех буферов logcat (main/system/crash/events/radio), затем Save в выбранное место через Storage Access Framework или Share через системный диалог. Позволяет отправлять диагностические логи прямо из приложения, без ручного запуска adb logcat."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Module zips and APK now include git provenance in the version string. Official release builds from a tag stay at the clean version (e.g. 0.6.2); intermediate builds from main or a feature branch show up as 0.6.2-5-gabc1234 (or -dirty) in the Magisk/KSU manager and Android Settings, so debug-log submissions identify the exact commit.",
+              "ru": "Zip-модули и APK теперь включают git-провенанс в строку версии. Официальные релизные сборки с тега остаются с чистой версией (например, 0.6.2); промежуточные сборки с main или feature-ветки отображаются как 0.6.2-5-gabc1234 (или -dirty) в Magisk/KSU-менеджере и настройках Android — по логам сразу видно, какой именно коммит у пользователя."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Target apps (Ozon, Home Assistant, Megafon, Chrome, etc.) no longer hang on infinite load when vpnhide-zygisk is installed. Our recv/recvmsg hooks used to run the netlink-dump filter on every socket regardless of type — on TCP/UDP/Unix the first bytes are arbitrary user data (TLS ciphertext, HTTP body) and occasionally matched RTM_NEWLINK/RTM_NEWADDR by chance, causing the filter to mangle the buffer in-place and corrupt the TLS stream. Gated both hooks on AF_NETLINK so non-netlink traffic passes through untouched.",
+              "ru": "Целевые приложения (Ozon, Home Assistant, Мегафон, Chrome и т. д.) больше не зависают на бесконечной загрузке при установленном vpnhide-zygisk. Хуки recv/recvmsg запускали netlink-фильтр на каждом сокете независимо от типа — на TCP/UDP/Unix первые байты это произвольные данные (TLS-шифротекст, HTTP-тело), и иногда случайно совпадали с RTM_NEWLINK/RTM_NEWADDR, после чего фильтр портил буфер in-place и ломал TLS-поток. Обе хуки теперь работают только на AF_NETLINK-сокетах, не-netlink трафик проходит без изменений."
+            },
+            {
+              "en": "Target apps no longer fail Java-level hooks on cold boot. service.sh in the kmod and zygisk modules used to resolve package names to UIDs as soon as pm list packages started responding — but PackageManager responds early with only the system-package snapshot, so user-installed targets (including the vpnhide app itself) got resolved to empty. /data/system/vpnhide_uids.txt was written with at most one UID, the LSPosed hook cached that empty set on its first writeToParcel call, and the Java-level filtering silently no-opped until the next lucky boot. Now service.sh waits until the vpnhide package itself is visible in pm list packages -U, so the full user-package index is ready before resolving.",
+              "ru": "Целевые приложения больше не проваливают Java-хуки после холодной загрузки. service.sh в модулях kmod и zygisk резолвил имена пакетов в UID как только pm list packages начинал отвечать — но PackageManager отвечает сначала только списком системных пакетов, поэтому user-пакеты (включая сам vpnhide) резолвились в пустоту. /data/system/vpnhide_uids.txt писался с максимум одним UID, LSPosed-хук кэшировал этот пустой набор при первом вызове writeToParcel, и Java-фильтрация тихо не работала до следующей удачной загрузки. Теперь service.sh ждёт, пока сам пакет vpnhide не появится в pm list packages -U — значит полный индекс user-пакетов готов до резолва."
+            },
+            {
+              "en": "Ozon and other apps with root-detection scanning /proc/self/fd no longer hang when vpnhide-zygisk is installed. The module's zygote-side on_load was leaking the module-dir fd, which every forked app process inherited — root-tamper scans detected a descriptor pointing inside /data/adb/modules/ and refused to continue. The fd is now explicitly closed before any app fork.",
+              "ru": "Ozon и другие приложения, сканирующие /proc/self/fd на признаки root, больше не зависают при установленном vpnhide-zygisk. Модуль утекал fd на /data/adb/modules/ в зиготу, и каждое форкнутое приложение наследовало его — антирут-проверки детектили descriptor внутри /data/adb/ и отказывались запускаться. Теперь fd явно закрывается до первого форка."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.6.1",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Magisk versions before v28 failed to install vpnhide-ports and vpnhide-kmod with an unpack error — restored the META-INF/com/google/android/{update-binary,updater-script} entries the older managers expect.",
+              "ru": "Magisk до v28 не мог установить vpnhide-ports и vpnhide-kmod из-за ошибки распаковки — вернул файлы META-INF/com/google/android/{update-binary,updater-script}, которые требуются старыми менеджерами."
+            }
+          ]
+        },
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Detect gb.sweetlifecl as a Russian-vendor package in the app picker filter, so it shows up under the Russian-only filter alongside other domestic apps.",
+              "ru": "Пакет gb.sweetlifecl распознаётся как российский в фильтре выбора приложений и показывается в режиме «только российские» вместе с другими отечественными приложениями."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.6.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "App hiding mode in Protection — hide selected apps from selected observer apps at the PackageManager level. Observer apps can no longer list, resolve, or query hidden apps.",
+              "ru": "Режим скрытия приложений в разделе «Защита» — скрывайте выбранные приложения от выбранных приложений-наблюдателей на уровне PackageManager. Наблюдатели больше не могут перечислять, находить или запрашивать скрытые приложения."
+            },
+            {
+              "en": "Ports hiding mode plus new vpnhide-ports.zip module — block selected apps from reaching 127.0.0.1 / ::1 ports to hide locally running VPN/proxy daemons (Clash, sing-box, V2Ray, Happ, etc.).",
+              "ru": "Режим скрытия портов и новый модуль vpnhide-ports.zip — блокируйте выбранным приложениям доступ к портам 127.0.0.1 / ::1, чтобы скрыть локально работающие VPN/прокси-демоны (Clash, sing-box, V2Ray, Happ и т. д.)."
+            },
+            {
+              "en": "Ports module integration in the dashboard — shows install state, active rules, observer count, and version mismatch/update warnings.",
+              "ru": "Интеграция модуля скрытия портов в панель — показывает статус установки, активность правил, число наблюдателей и предупреждения о несовпадении версий или доступных обновлениях."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "The old Apps tab is now Protection, split into three modes: Tun, Apps, and Ports.",
+              "ru": "Прежняя вкладка «Приложения» теперь называется «Защита» и разделена на три режима: Tun, Apps и Ports."
+            },
+            {
+              "en": "Ports rules apply immediately on Save and are restored automatically on boot.",
+              "ru": "Правила скрытия портов применяются сразу после сохранения и автоматически восстанавливаются после загрузки устройства."
+            },
+            {
+              "en": "vpnhide-ports.zip is now included in the release/update pipeline with Magisk/KernelSU update metadata.",
+              "ru": "vpnhide-ports.zip теперь включён в пайплайн релизов и обновлений с метаданными для Magisk/KernelSU."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed LinkProperties filtering so VPN routes are stripped more reliably from app-visible network snapshots.",
+              "ru": "Исправлена фильтрация LinkProperties: VPN-маршруты теперь надёжнее удаляются из сетевых snapshot'ов, видимых приложению."
+            },
+            {
+              "en": "Fixed SIOCGIFCONF filtering on some Android 12/13 5.10 kernels where the previous hook could succeed but never fire.",
+              "ru": "Исправлена фильтрация SIOCGIFCONF на некоторых ядрах Android 12/13 5.10, где предыдущий хук мог успешно зарегистрироваться, но никогда не срабатывал."
+            },
+            {
+              "en": "Fixed debug log collection so app logcat entries are captured reliably on devices where logcat via su misses them.",
+              "ru": "Исправлен сбор отладочного лога: записи logcat самого приложения теперь надёжно попадают в архив на устройствах, где запуск logcat через su их пропускал."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.5.3",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Debug log export — open the Diagnostics tab and tap \"Collect debug log\" at the bottom. The app gathers dmesg, check results, device info, module status, kernel symbols, targets, interfaces, routing tables, and logcat into a zip. Save to disk or share directly.",
+              "ru": "Экспорт отладочного лога — откройте вкладку «Диагностика» и нажмите «Собрать отладочный лог» внизу экрана. Приложение собирает dmesg, результаты проверок, информацию об устройстве, статус модулей, символы ядра, список целей, интерфейсы, таблицы маршрутизации и logcat в zip-архив. Можно сохранить на диск или поделиться."
+            },
+            {
+              "en": "Kernel module debug logging toggle — all 6 kretprobe hooks now log detailed info (UID, target status, interface name, filter decisions) when debug mode is active. Enabled automatically during debug log collection.",
+              "ru": "Переключатель отладочного логирования модуля ядра — все 6 хуков kretprobe теперь логируют подробную информацию (UID, статус цели, имя интерфейса, решения фильтрации) при активном режиме отладки. Включается автоматически при сборе отладочного лога."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.5.2",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed SIOCGIFCONF filtering on kernel 5.10 (tun0 was visible in interface enumeration)",
+              "ru": "Исправлена фильтрация SIOCGIFCONF на ядре 5.10 (tun0 был виден при перечислении интерфейсов)"
+            },
+            {
+              "en": "Fixed zygisk first-launch race: dashboard no longer shows false \"inactive\" status",
+              "ru": "Исправлен race при первом запуске zygisk: панель больше не показывает ложный статус «неактивен»"
+            },
+            {
+              "en": "Added recv hook in zygisk for netlink filtering on Android 10",
+              "ru": "Добавлен хук recv в zygisk для фильтрации netlink на Android 10"
+            },
+            {
+              "en": "Fixed hardcoded v0.1.0 in module installer messages",
+              "ru": "Исправлена захардкоженная версия v0.1.0 в сообщениях установщика модулей"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.5.1",
+      "sections": [
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed false \"LSPosed/Vector not installed\" warning when LSPosed uses non-standard module path (e.g. zygisk_lsposed)",
+              "ru": "Исправлено ложное предупреждение «LSPosed/Vector не установлен» при нестандартном пути модуля (например, zygisk_lsposed)"
+            },
+            {
+              "en": "Fixed false LSPosed config warnings when hooks are already active at runtime",
+              "ru": "Исправлены ложные предупреждения о конфигурации LSPosed, когда хуки уже активны"
+            },
+            {
+              "en": "\"No target apps configured\" now checks all modules, not just LSPosed",
+              "ru": "«Целевые приложения не настроены» теперь проверяет все модули, а не только LSPosed"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.5.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Built-in diagnostics merged into the main app (separate test app removed)",
+              "ru": "Встроенная диагностика перенесена в основное приложение (отдельное тестовое приложение удалено)"
+            },
+            {
+              "en": "New app icon and chameleon mascot branding",
+              "ru": "Новая иконка приложения и брендинг с маскотом-хамелеоном"
+            },
+            {
+              "en": "Dashboard with module status, LSPosed config validation, version checks, and live protection verification",
+              "ru": "Панель обзора со статусом модулей, проверкой конфигурации LSPosed, проверкой версий и проверкой защиты в реальном времени"
+            },
+            {
+              "en": "Native module install recommendation — the app detects your kernel and tells you exactly which module to download",
+              "ru": "Рекомендация нативного модуля — приложение определяет ядро и подсказывает, какой модуль скачать"
+            },
+            {
+              "en": "Per-app protection layer toggles (L/K/Z) — control LSPosed, kernel module, and Zygisk independently for each app",
+              "ru": "Раздельное управление уровнями защиты (L/K/Z) — LSPosed, модуль ядра и Zygisk для каждого приложения отдельно"
+            },
+            {
+              "en": "Magisk/KSU auto-update for kmod and zygisk modules",
+              "ru": "Автообновление модулей kmod и zygisk через Magisk/KSU"
+            },
+            {
+              "en": "App update check via GitHub Releases",
+              "ru": "Проверка обновлений приложения через GitHub Releases"
+            },
+            {
+              "en": "Changelog with version history",
+              "ru": "Список изменений с историей версий"
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Replaced WebUI with native Compose UI for module management",
+              "ru": "WebUI заменён нативным Compose UI для управления модулями"
+            },
+            {
+              "en": "Zygisk API lowered from v5 to v2 for Magisk v27 compatibility",
+              "ru": "Версия Zygisk API понижена с v5 до v2 для совместимости с Magisk v27"
+            },
+            {
+              "en": "Apps tab: search in top bar, filter menu, fast scroll with letter indicator, Russian apps filter",
+              "ru": "Вкладка приложений: поиск в верхней панели, меню фильтров, быстрая прокрутка с буквенным индикатором, фильтр российских приложений"
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed potential system_server crash caused by race condition in writeToParcel hooks",
+              "ru": "Исправлен потенциальный краш system_server из-за race condition в хуках writeToParcel"
+            },
+            {
+              "en": "App no longer removes itself from target lists when saving",
+              "ru": "Приложение больше не удаляет себя из списков целей при сохранении"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.4.2",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "ioctl SIOCGIFMTU detection and filtering",
+              "ru": "Обнаружение и фильтрация ioctl SIOCGIFMTU"
+            },
+            {
+              "en": "LinkProperties routes filtering in LSPosed hooks",
+              "ru": "Фильтрация маршрутов LinkProperties в хуках LSPosed"
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Fixed VPN LinkProperties deserialization crash",
+              "ru": "Исправлен краш десериализации VPN LinkProperties"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.4.1",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Russian translation",
+              "ru": "Русский перевод"
+            },
+            {
+              "en": "Root access error screen with clear instructions",
+              "ru": "Экран ошибки root-доступа с инструкциями"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.4.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "VPN Hide app with target picker UI — select apps to hide VPN from",
+              "ru": "Приложение VPN Hide с выбором целевых приложений"
+            },
+            {
+              "en": "Built-in diagnostics — 26 checks covering all detection vectors",
+              "ru": "Встроенная диагностика — 26 проверок по всем векторам обнаружения"
+            },
+            {
+              "en": "Auto-detect VPN and auto-add self to target list",
+              "ru": "Автоопределение VPN и автодобавление себя в список целей"
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "Replaced WebUI with native Compose UI",
+              "ru": "WebUI заменён на нативный Compose UI"
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Zygisk targets reading on Magisk (SELinux blocking /data/adb/)",
+              "ru": "Чтение целей Zygisk на Magisk (SELinux блокировал /data/adb/)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.3.1",
+      "sections": [
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "CI renames APK artifacts to vpnhide-lsposed.apk and vpnhide-test.apk for clearer release downloads.",
+              "ru": "CI теперь выкладывает APK как vpnhide-lsposed.apk и vpnhide-test.apk — понятнее, что скачиваешь."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.3.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Monorepo restructure — vpnhide-zygisk, vpnhide-lsposed, and vpnhide-kmod now live in a single repository with a unified release pipeline.",
+              "ru": "Три модуля (zygisk, lsposed, kmod) теперь живут в одном репозитории с общим релизным пайплайном."
+            },
+            {
+              "en": "Diagnostic test app (Compose) that exercises 23+ VPN-detection paths so you can verify the hooks are actually working on your device.",
+              "ru": "Диагностическое тестовое приложение (Compose) с 23+ проверками путей обнаружения VPN — проверяйте, что хуки действительно работают на вашем устройстве."
+            },
+            {
+              "en": "Kernel module gains `dev_ifconf`, `inet_fill_ifaddr`, and `inet6_fill_ifaddr` kretprobes for complete native-level VPN interface hiding.",
+              "ru": "Ядерный модуль получил kretprobe-хуки на `dev_ifconf`, `inet_fill_ifaddr`, `inet6_fill_ifaddr` — полное скрытие VPN-интерфейса на нативном уровне."
+            },
+            {
+              "en": "Zygisk module now writes resolved UIDs to a shared file so the LSPosed system_server hooks can load them without reboot.",
+              "ru": "Zygisk-модуль пишет резолвнутые UID в общий файл, чтобы LSPosed-хуки в system_server подхватывали их без перезагрузки."
+            }
+          ]
+        },
+        {
+          "type": "changed",
+          "items": [
+            {
+              "en": "LSPosed module stripped down to system_server hooks only; native detection paths moved to zygisk and kmod where they belong.",
+              "ru": "LSPosed-модуль сокращён до хуков только в system_server; нативные пути обнаружения переехали в zygisk и kmod, где им и место."
+            },
+            {
+              "en": "Native diagnostic checks rewritten from C++ to Rust to match the zygisk module's stack.",
+              "ru": "Нативные диагностические проверки переписаны с C++ на Rust — в один стек с zygisk-модулем."
+            },
+            {
+              "en": "Unified entire project under the MIT license.",
+              "ru": "Весь проект унифицирован под лицензией MIT."
+            },
+            {
+              "en": "CI consolidated into a single workflow: parallel builds across all 7 GKI generations (Android 12/13/14/15/16 × 5.10/5.15/6.1/6.6/6.12) using the DDK container images.",
+              "ru": "CI собран в один workflow: параллельная сборка под все 7 GKI-генераций (Android 12/13/14/15/16 × 5.10/5.15/6.1/6.6/6.12) в DDK-контейнерах."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "Removed leftover `/proc/net/*` redirect hooks from the LSPosed module — those paths are the zygisk/kmod job and were causing duplicate filtering.",
+              "ru": "Убраны остаточные хуки редиректа `/proc/net/*` из LSPosed-модуля — эти пути обслуживает zygisk/kmod, и была двойная фильтрация."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "system_server-side hooks so Java API VPN hiding also works for apps using the MIR HCE SDK (which previously bypassed in-process hooks).",
+              "ru": "Хуки на стороне system_server — Java API VPN-скрытие теперь работает и для приложений с MIR HCE SDK (раньше они обходили in-process хуки)."
+            },
+            {
+              "en": "Live UID reload via `FileObserver` (inotify) — adding or removing target apps no longer requires rebooting the device.",
+              "ru": "Живой релоад списка UID через `FileObserver` (inotify) — добавление и удаление целевых приложений больше не требует перезагрузки устройства."
+            }
+          ]
+        },
+        {
+          "type": "fixed",
+          "items": [
+            {
+              "en": "`FileObserver` is now retained from GC and watches the parent directory (not the file) so edits-as-rename reliably fire the inotify event.",
+              "ru": "`FileObserver` удерживается от сборщика мусора и следит за родительской директорией (а не за файлом) — правки-через-переименование надёжно триггерят inotify."
+            },
+            {
+              "en": "UIDs are now read from `/data/system/` (readable by system_server under SELinux) and `writeToParcel` modifies the parcel in place instead of swapping the backing object.",
+              "ru": "UID читаются из `/data/system/` (читаемо для system_server под SELinux), а `writeToParcel` модифицирует parcel на месте вместо подмены объекта."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "sections": [
+        {
+          "type": "added",
+          "items": [
+            {
+              "en": "Initial release — LSPosed module that hides an active VPN from apps listed in the module's LSPosed scope.",
+              "ru": "Первый релиз — LSPosed-модуль, скрывающий активный VPN от приложений, попавших в scope модуля."
+            },
+            {
+              "en": "In-process Java hooks for `NetworkCapabilities`, `NetworkInfo`, `LinkProperties`, DNS servers, HTTP proxy, and VPN-related system properties.",
+              "ru": "In-process Java-хуки для `NetworkCapabilities`, `NetworkInfo`, `LinkProperties`, DNS-серверов, HTTP-прокси и VPN-related системных свойств."
+            },
+            {
+              "en": "Hook on `NetworkCapabilities.toString()` strips VPN-identifying tokens from debug representations.",
+              "ru": "Хук на `NetworkCapabilities.toString()` удаляет VPN-идентифицирующие токены из отладочного представления."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

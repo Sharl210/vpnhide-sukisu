@@ -1,0 +1,446 @@
+{
+    "schema": 2,
+    "generatedAt": "2026-08-22T12:00:00+0300",
+    "captureKind": "debug",
+    "app": {
+        "packageName": "dev.okhsunrog.vpnhide",
+        "version": "1.2.5 (10205)"
+    },
+    "device": {
+        "manufacturer": "Google",
+        "model": "Pixel 8 Pro",
+        "androidRelease": "17",
+        "sdk": 36,
+        "abis": [
+            "arm64-v8a"
+        ]
+    },
+    "selfNeedsRestart": false,
+    "gate": "ROUTED",
+    "selfTestRunId": 4,
+    "diagnostics": {
+        "eligibility": "Eligible",
+        "activeRunId": 5,
+        "activeStage": "Core",
+        "lastAttempt": {
+            "runId": 4,
+            "outcome": "Failed",
+            "failure": "ExecutionFailed",
+            "eligibility": null
+        },
+        "measurement": {
+            "runId": 3,
+            "startedAt": 1755856800000,
+            "endedAt": 1755856802000,
+            "completed": true,
+            "interrupted": false,
+            "observationId": 7
+        },
+        "applicability": "Changed",
+        "evidence": {
+            "hidden": 9,
+            "systemBlocked": 1,
+            "nothingToLeak": 2,
+            "leaks": 0,
+            "notMeasured": 0,
+            "notRun": 0,
+            "uncoveredLeaks": 0,
+            "conclusion": "NoObservedLeak"
+        },
+        "currentSuccess": false,
+        "probeUnavailable": true,
+        "lastKnownRouting": "VpnOff",
+        "routingRead": {
+            "reason": "Transition",
+            "pendingMs": 820
+        },
+        "snapshot": {
+            "revision": 12,
+            "rootObservationId": 9,
+            "rootGeneration": 3,
+            "rootCurrent": true,
+            "routingObservationId": 8,
+            "routingGeneration": 4,
+            "changeEpoch": 2
+        }
+    },
+    "nativeVerdict": "Ok",
+    "javaVerdict": "Ok",
+    "report": {
+        "gate": "ROUTED",
+        "native": {
+            "layer": "NATIVE",
+            "backend": "Kmod",
+            "status": {
+                "kind": "active",
+                "hidden": 0,
+                "leaks": 0
+            },
+            "unownedLeaks": 0,
+            "checks": []
+        },
+        "java": {
+            "layer": "JAVA",
+            "backend": null,
+            "status": {
+                "kind": "active",
+                "hidden": 0,
+                "leaks": 0
+            },
+            "unownedLeaks": 0,
+            "checks": []
+        },
+        "complete": true
+    },
+    "backends": {
+        "kmod": {
+            "kind": "installed",
+            "version": "1.2.5",
+            "active": true,
+            "gkiVariant": null,
+            "brokenReason": null,
+            "pendingReboot": false,
+            "runtimeCheckable": true
+        },
+        "kpm": {
+            "kind": "not_installed"
+        },
+        "zygisk": {
+            "kind": "installed",
+            "version": "1.2.5",
+            "active": false,
+            "gkiVariant": null,
+            "brokenReason": null,
+            "pendingReboot": false,
+            "runtimeCheckable": true
+        },
+        "builtin": {
+            "kind": "not_installed"
+        }
+    },
+    "activeBackend": {
+        "id": "Kmod",
+        "state": {
+            "kind": "installed",
+            "version": "1.2.5",
+            "active": true,
+            "gkiVariant": null,
+            "brokenReason": null,
+            "pendingReboot": false,
+            "runtimeCheckable": true
+        }
+    },
+    "ports": {
+        "kind": "not_installed"
+    },
+    "kmodLoadStatus": null,
+    "dashboard": {
+        "kmod": {
+            "kind": "installed",
+            "version": "1.2.5",
+            "active": true,
+            "gkiVariant": null,
+            "brokenReason": null,
+            "pendingReboot": false,
+            "runtimeCheckable": true
+        },
+        "kpm": {
+            "kind": "not_installed"
+        },
+        "zygisk": {
+            "kind": "installed",
+            "version": "1.2.5",
+            "active": false,
+            "gkiVariant": null,
+            "brokenReason": null,
+            "pendingReboot": false,
+            "runtimeCheckable": true
+        },
+        "lsposed": {
+            "kind": "active",
+            "version": "1.2.5",
+            "targetCount": 3
+        },
+        "ports": {
+            "kind": "not_installed"
+        },
+        "nativeTargetCount": 3,
+        "portsTargetCount": 0,
+        "nativeBackend": {
+            "id": "Kmod",
+            "state": {
+                "kind": "installed",
+                "version": "1.2.5",
+                "active": true,
+                "gkiVariant": null,
+                "brokenReason": null,
+                "pendingReboot": false,
+                "runtimeCheckable": true
+            }
+        },
+        "nativeInstallRecommendation": null,
+        "kmodLoadStatus": null,
+        "protection": {
+            "kind": "blocked",
+            "gate": "VPN_OFF"
+        },
+        "nativePartialHooks": false,
+        "messages": [],
+        "installedOptionalHooks": [],
+        "legacyImport": null
+    },
+    "beforeCapture": {
+        "observedAt": "2026-08-22T11:59:59+0300",
+        "diagnostics": {
+            "eligibility": "Eligible",
+            "activeRunId": 5,
+            "activeStage": "Core",
+            "lastAttempt": {
+                "runId": 4,
+                "outcome": "Failed",
+                "failure": "ExecutionFailed",
+                "eligibility": null
+            },
+            "measurement": {
+                "runId": 3,
+                "startedAt": 1755856800000,
+                "endedAt": 1755856802000,
+                "completed": true,
+                "interrupted": false,
+                "observationId": 7
+            },
+            "applicability": "Changed",
+            "evidence": {
+                "hidden": 9,
+                "systemBlocked": 1,
+                "nothingToLeak": 2,
+                "leaks": 0,
+                "notMeasured": 0,
+                "notRun": 0,
+                "uncoveredLeaks": 0,
+                "conclusion": "NoObservedLeak"
+            },
+            "currentSuccess": false,
+            "probeUnavailable": true,
+            "lastKnownRouting": "VpnOff",
+            "routingRead": {
+                "reason": "Transition",
+                "pendingMs": 820
+            },
+            "snapshot": {
+                "revision": 12,
+                "rootObservationId": 9,
+                "rootGeneration": 3,
+                "rootCurrent": true,
+                "routingObservationId": 8,
+                "routingGeneration": 4,
+                "changeEpoch": 2
+            }
+        },
+        "protection": null,
+        "messages": [
+            {
+                "severity": "WARNING",
+                "text": "Update module",
+                "action": null,
+                "downloadArtifact": null,
+                "helpArticle": null,
+                "reason": {
+                    "kind": "module_version_mismatch",
+                    "parameters": {
+                        "component": "kmod",
+                        "moduleVersion": "1.2.0",
+                        "appVersion": "1.3.0"
+                    }
+                },
+                "presentationLanguage": "en"
+            }
+        ],
+        "pendingOperationIds": [
+            7
+        ],
+        "operationRechecking": true,
+        "lastOperationId": null,
+        "lastOperationPhases": {},
+        "lastOperationFailure": null
+    },
+    "config": null,
+    "statistics": null,
+    "rootShell": {
+        "uid": 0,
+        "idLine": "uid=0(root)",
+        "context": "u:r:ksu:s0",
+        "errnoCtl": "ok",
+        "runtimeCheckable": true
+    },
+    "sections": {
+        "proc_exists": "1",
+        "current_boot_id": "boot-1"
+    },
+    "dmesg": "vpnhide: loaded",
+    "logcat": "",
+    "bootLsposedLogcat": "",
+    "lsposedConfigDb": "",
+    "hookReport": null,
+    "networkView": {
+        "uid": 10332,
+        "packageName": "dev.okhsunrog.vpnhide",
+        "sdk": 36,
+        "capturedAt": "2026-08-22T12:00:05+0300",
+        "captureMs": 2000,
+        "expectHidden": true,
+        "activeNetwork": 100,
+        "boundNetwork": null,
+        "allNetworks": [
+            100
+        ],
+        "networks": [
+            {
+                "netId": 100,
+                "sources": [
+                    "all",
+                    "active",
+                    "callback"
+                ],
+                "capabilities": {
+                    "transports": [
+                        "WIFI"
+                    ],
+                    "capabilities": [
+                        "INTERNET",
+                        "NOT_VPN",
+                        "VALIDATED"
+                    ],
+                    "transportInfo": "WifiInfo",
+                    "ownerUid": -1
+                },
+                "linkProperties": {
+                    "interfaceName": "wlan0",
+                    "addresses": [
+                        "10.0.0.2/24"
+                    ],
+                    "dnsServers": [
+                        "10.0.0.1"
+                    ],
+                    "routes": [
+                        "0.0.0.0/0 via 10.0.0.1 dev wlan0"
+                    ],
+                    "stackedInterfaces": [],
+                    "mtu": 1500
+                },
+                "networkInfo": {
+                    "type": 1,
+                    "typeName": "WIFI",
+                    "subtype": 0,
+                    "state": "CONNECTED",
+                    "detailedState": "CONNECTED",
+                    "available": true,
+                    "extraInfo": null
+                }
+            }
+        ],
+        "legacy": {
+            "activeNetworkInfo": {
+                "type": 1,
+                "typeName": "WIFI",
+                "subtype": 0,
+                "state": "CONNECTED",
+                "detailedState": "CONNECTED",
+                "available": true,
+                "extraInfo": null
+            },
+            "byType": {
+                "VPN": {
+                    "type": 17,
+                    "typeName": "VPN",
+                    "subtype": 0,
+                    "state": "DISCONNECTED",
+                    "detailedState": "DISCONNECTED",
+                    "available": true,
+                    "extraInfo": null
+                },
+                "WIFI": {
+                    "type": 1,
+                    "typeName": "WIFI",
+                    "subtype": 0,
+                    "state": "CONNECTED",
+                    "detailedState": "CONNECTED",
+                    "available": true,
+                    "extraInfo": null
+                }
+            },
+            "allNetworkInfo": [
+                {
+                    "type": 1,
+                    "typeName": "WIFI",
+                    "subtype": 0,
+                    "state": "CONNECTED",
+                    "detailedState": "CONNECTED",
+                    "available": true,
+                    "extraInfo": null
+                }
+            ],
+            "networkForType": {
+                "VPN": null,
+                "WIFI": 100
+            }
+        },
+        "phantomNetworks": [],
+        "callbacks": [
+            {
+                "registration": "default",
+                "event": "capabilities",
+                "netId": 100,
+                "tMs": 12,
+                "capabilities": {
+                    "transports": [
+                        "WIFI"
+                    ],
+                    "capabilities": [
+                        "INTERNET",
+                        "NOT_VPN",
+                        "VALIDATED"
+                    ],
+                    "transportInfo": "WifiInfo",
+                    "ownerUid": -1
+                },
+                "linkProperties": null,
+                "blocked": null
+            }
+        ],
+        "pendingIntent": {
+            "registered": true,
+            "netIds": [
+                100
+            ],
+            "requestNetIds": [
+                100
+            ],
+            "error": null
+        },
+        "invariants": [
+            {
+                "id": "active_in_all_networks",
+                "status": "ok",
+                "detail": "active=100 listed"
+            },
+            {
+                "id": "no_phantom_networks",
+                "status": "violated",
+                "detail": "answering netIds [103]"
+            },
+            {
+                "id": "pending_intent_only_listed_networks",
+                "status": "not_applicable",
+                "detail": "not captured"
+            }
+        ],
+        "errors": []
+    },
+    "debugCapture": null,
+    "captureOptions": {
+        "forensics": false,
+        "appList": false
+    },
+    "errors": []
+}

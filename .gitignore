@@ -1,0 +1,58 @@
+# Zygisk (Rust)
+zygisk/target/
+zygisk/.vscode/
+zygisk/.idea/
+
+# LSPosed (Kotlin/Gradle)
+lsposed/.gradle/
+lsposed/.kotlin/
+lsposed/build/
+lsposed/app/build/
+lsposed/.idea/
+lsposed/*.iml
+lsposed/local.properties
+lsposed/captures/
+lsposed/*.jks
+lsposed/*.keystore
+lsposed/keystore.properties
+lsposed/app/src/main/jniLibs/
+lsposed/native/target/
+
+# Portshide (iptables module)
+portshide/vpnhide-ports.zip
+
+# Kmod (kernel module)
+kmod/*.o
+kmod/*.mod
+kmod/*.mod.c
+kmod/*.mod.o
+kmod/Module.symvers
+kmod/modules.order
+kmod/.tmp_versions/
+kmod/vpnhide-kmod.zip
+kmod/.*.cmd
+kmod/*.usyms
+kmod/vpnhide_kmod.ko
+kmod/module/vpnhide_kmod.ko
+kmod/.env
+kmod/*.lds
+kmod/test_iface_lists
+kmod/*.kpm
+kmod/shared/test_vpnhide_logic
+
+# General
+target/
+*.swp
+*.log
+/tmp/
+/*.zip
+__pycache__/
+# uv writes this when running the stdlib-only scripts; there are no dependencies
+# to lock (pyproject.toml carries only tool config), so it is left untracked.
+uv.lock
+kmod/shared/test_protocol
+kmod/module-staging/
+kmod/kpm/module-staging/
+
+# Local working notes / handoffs / design drafts — never part of a product commit.
+/scratchpad/

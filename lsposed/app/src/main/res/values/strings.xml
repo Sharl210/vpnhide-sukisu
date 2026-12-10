@@ -1,0 +1,675 @@
+<resources>
+    <string name="app_name">VPN Hide</string>
+    <string name="module_description">Hides active VPN connection from selected apps — NetworkCapabilities, NetworkInfo, NetworkInterface, LinkProperties, /proc/net</string>
+
+    <!-- Navigation -->
+    <string name="tab_dashboard">Dashboard</string>
+    <string name="tab_statistics">Statistics</string>
+    <string name="tab_protection">Hiding</string>
+
+    <!-- App picker -->
+    <string name="selected_count">%d selected</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="close_search">Close search</string>
+    <string name="clear_search_query">Clear query</string>
+    <string name="search_placeholder">Search apps&#8230;</string>
+    <string name="filter_show_system">System</string>
+    <string name="filter_russian_only">Russian</string>
+    <string name="sort_configured_first">Configured first</string>
+    <string name="target_group_configured">Configured</string>
+    <string name="target_group_other_apps">Other apps</string>
+    <string name="target_group_header">%1$s · %2$d</string>
+
+    <!-- Fallback names for user profiles the system reports without a name -->
+    <string name="profile_kind_work">Work profile</string>
+    <string name="profile_kind_clone">Cloned app</string>
+    <string name="profile_kind_private">Private space</string>
+    <string name="profile_kind_secondary">User %d</string>
+    <string name="profile_kind_unknown">Profile %d</string>
+    <string name="profile_scan_failed_title">Couldn’t read any installed apps</string>
+    <string name="profile_scan_failed_message">VPN Hide did not receive any app list. No settings were removed. Tap Retry.</string>
+    <string name="profile_scan_stale_message">Couldn’t refresh every Android profile. Showing the previous complete app list; no settings were removed.</string>
+    <string name="profile_scan_partial_message">Couldn’t scan %1$s. Showing every app VPN Hide could read; settings for %1$s are kept.</string>
+    <string name="apps_help_title">How it works</string>
+    <string name="chip_java" translatable="false">J</string>
+    <string name="chip_native" translatable="false">N</string>
+    <string name="chip_app_hiding" translatable="false">A</string>
+    <string name="chip_ports" translatable="false">P</string>
+    <string name="chip_java_full" translatable="false">Java</string>
+    <string name="chip_native_full" translatable="false">Native</string>
+    <string name="chip_app_hiding_full" translatable="false">Apps</string>
+    <string name="chip_ports_full" translatable="false">Ports</string>
+    <string name="java_hooks_shared_app_id">This package shares an Android app ID. Enabled Java hooks from all packages with that ID are combined and apply to the whole group in every profile. To disable a hook for the group, deselect it in every package.</string>
+    <string name="java_hooks_title">Java hooks</string>
+    <string name="native_hooks_title">Native hooks</string>
+    <string name="native_hooks_title_with_backend">Native hooks · %1$s</string>
+    <string name="ports_policy_title">Port rules</string>
+    <string name="ports_policy_all_title">All localhost ports</string>
+    <string name="ports_policy_all_body">Block every TCP and UDP connection to 127.0.0.1 and ::1 for this app. This is the default P behavior.</string>
+    <string name="ports_policy_preset_title">Preset</string>
+    <string name="ports_policy_preset_body">%1$s: %2$s</string>
+    <string name="ports_policy_common_proxy">Common proxy ports</string>
+    <string name="ports_policy_custom_title">Custom ranges</string>
+    <string name="ports_policy_custom_body">Block only the listed localhost ports. Leave End empty for a single port.</string>
+    <string name="ports_policy_add_rule">Add rule</string>
+    <string name="ports_policy_start">Start</string>
+    <string name="ports_policy_end">End</string>
+    <string name="ports_policy_delete_rule">Delete rule</string>
+    <string name="ports_policy_invalid">Enter at least one valid port or range from 1 to 65535.</string>
+    <string name="apps_help_who_title">Which app do I configure?</string>
+    <string name="apps_help_who_body">Set roles on the app you are hiding the VPN FROM — a bank, a government service, a marketplace. The VPN app itself needs no roles here: it is the thing being hidden, and that list lives in Settings → VPN app hiding.</string>
+    <string name="apps_help_zygisk_warning_title">Zygisk and banking apps</string>
+    <string name="apps_help_zygisk_warning_body">Zygisk hooks run inside the selected app process. Banking and payment apps may detect that when Native is enabled for them; leave Native off for those apps and rely on Java where possible.</string>
+    <string name="apps_help_open_guide">How to set up hiding</string>
+    <string name="help_title">Help &amp; guide</string>
+    <string name="help_faq_title">Common questions</string>
+    <string name="help_search_placeholder">Search the guide&#8230;</string>
+    <string name="help_search_prompt">Type a word or two to search the guide.</string>
+    <string name="help_search_empty">Nothing found. Try another word, or browse the topics.</string>
+    <string name="help_no_answer_title">Didn\'t find an answer?</string>
+    <string name="help_no_answer_body">Ask in the Telegram group or open an issue on GitHub.</string>
+    <string name="help_leave_title">Unsaved changes</string>
+    <string name="help_leave_body">Opening this link leaves the app list, and your unsaved changes there will be lost. Continue?</string>
+    <string name="help_leave_confirm">Continue</string>
+
+    <!-- Root status -->
+    <string name="secondary_profile_error_title">Open VPN Hide in the main profile</string>
+    <string name="secondary_profile_error_message">Uninstall this copy of VPN Hide and use the copy installed in the main profile. It can manage apps from every profile.</string>
+    <string name="root_error_title">Root access required</string>
+    <string name="root_error_message">VPN Hide needs root access to manage VPN hiding for selected apps. Grant it in your root manager (Magisk, KernelSU, APatch), then tap Check again.</string>
+    <string name="root_error_recheck">Check again</string>
+
+    <!-- Save feedback -->
+    <string name="native_target_capacity_reached">Native limit reached: at most %1$d app UIDs can be selected. Disable Native for another app first.</string>
+    <string name="save_native_target_capacity">Saved, but the Native backend can protect only %1$d of %2$d resolved app UIDs. The %3$d highest UIDs were left without Native protection.</string>
+
+    <!-- Diagnostics -->
+    <string name="diag_summary_tally">%1$d hidden · %2$d leaking</string>
+    <string name="btn_export_debug">Collect debug log</string>
+    <string name="debug_export_card_title">Debug export</string>
+    <string name="debug_export_card_description">Collect diagnostics into one file to send the developer. Choose what to include (logs, app list, kernel image).</string>
+    <string name="debug_export_modal_title">What to include</string>
+    <string name="debug_export_modal_confirm">Export</string>
+    <string name="debug_export_collect_again">Collect again</string>
+    <string name="capture_incomplete_vpn_off">VPN is off. This log will contain incomplete information and is little help for diagnosis. Turn the VPN on and re-check.</string>
+    <string name="capture_incomplete_not_routed">A VPN is up, but VPN Hide is not routed through it, so this log will be incomplete. If you use a general VPN client, add VPN Hide to the tunnel and re-check. Some VPNs route only selected apps and won\'t let you add it — then a complete capture is not possible, which is expected.</string>
+    <string name="capture_incomplete_recheck">Re-check VPN</string>
+    <string name="capture_checking_vpn">Checking VPN tunnel</string>
+    <string name="capture_collect_anyway">Collect an incomplete log anyway</string>
+    <string name="logcat_start_anyway">Record an incomplete log anyway</string>
+    <string name="debug_export_opt_forensics">Verbose logs</string>
+    <string name="debug_export_opt_forensics_desc">dmesg, logcat and raw kernel/network probes. Bigger file; usually what a bug report needs.</string>
+    <string name="debug_export_opt_applist">Installed-app list</string>
+    <string name="debug_export_opt_applist_desc">Reveals which apps you have installed. Off by default; enable only when the developer asks.</string>
+    <string name="debug_export_opt_kernel">Kernel image</string>
+    <string name="debug_export_opt_kernel_desc">Attaches the active boot/kernel partitions. Large, takes ~a minute; produces a .zip. For boot/kernel bugs.</string>
+    <string name="btn_export_debug_running">Collecting debug info&#8230;</string>
+    <string name="btn_save_debug">Save</string>
+    <string name="btn_share_debug">Share</string>
+    <string name="settings_debug_logging">Debug logging</string>
+    <string name="settings_debug_logging_sub">Off by default to keep logcat quiet and avoid the overhead. The capture tools in Debugging enable it automatically — turn this on only for continuous logs across every component.</string>
+    <string name="logcat_card_title">Full system logcat</string>
+    <string name="logcat_card_description">Records unfiltered logs from all buffers (main/system/crash/events/radio) and saves a ZIP with device, backend, kernel, and config context. It can include sensitive app data and the agent-control token. Start recording, reproduce the bug, then stop.</string>
+    <string name="logcat_btn_start">Start recording</string>
+    <string name="logcat_btn_stop">Stop and save</string>
+    <string name="logcat_recording_status">● Recording · %1$s · %2$s</string>
+    <string name="logcat_last_recording">Last recording · %1$s · %2$s</string>
+    <!-- Diagnostics per-check status: coloured dot + short word (who hid the VPN on this vector). -->
+    <string name="diag_status_ok">OK</string>
+    <string name="diag_status_selinux" translatable="false">SELinux</string>
+    <string name="diag_status_leak">Leak</string>
+    <string name="diag_status_nomeasure">No data</string>
+    <string name="diag_status_nothing">Nothing to hide</string>
+    <string name="diag_status_uncovered">Not covered</string>
+    <string name="diag_check_hook_missing">Hook not installed on this kernel: %1$s — nothing covers this surface here.</string>
+    <string name="banner_ready">VPN is active. Hiding is enabled for this app. Results below.</string>
+    <string name="banner_added_self">Enabled hiding for VPN Hide. Restart VPN Hide (force-stop and reopen) for native-level checks to take effect — no device reboot needed.</string>
+    <string name="banner_network_blocked">Network access is disabled for this app. ioctl checks (SIOCGIFFLAGS, SIOCGIFMTU, SIOCGIFCONF) cannot run without it. Enable in Settings → Apps → VPN Hide → Mobile data &amp; Wi-Fi.</string>
+    <string name="diag_banner_applying">A configuration change is still being applied. The check will run once it has settled.</string>
+    <string name="diag_banner_application_unknown">The last configuration change could not be confirmed. Re-check it in Settings, then run the check again.</string>
+    <string name="diag_banner_application_failed">The last configuration change did not apply. Repair it from the switch that failed, then run the check again.</string>
+    <string name="diag_banner_routing_unknown">Couldn\'t determine whether VPN Hide is routed through the VPN. Tap Retry to check again.</string>
+    <string name="diag_banner_probe_unavailable">The diagnostic helper did not finish its last check and cannot start a new one until it returns. If this persists, restart the app.</string>
+    <string name="diag_banner_interrupted">The check was interrupted by a change in the VPN, routing or configuration before it finished. Tap Retry.</string>
+    <string name="diag_notice_interrupted">The latest check was interrupted by a change in the VPN, routing or configuration. The results below are from the previous complete check.</string>
+    <string name="diag_notice_failed">The latest check couldn\'t run. The results below are from the previous complete check.</string>
+    <string name="diag_banner_results_changed">The VPN, routing or configuration has changed since these results were measured. Run the check again.</string>
+    <string name="diag_banner_results_unverified">Checking whether these results still apply to the current VPN state…</string>
+    <string name="diag_banner_insufficient">The check ran, but no vector could be attributed to a hiding layer, so it proves nothing about hiding. See the details below.</string>
+    <string name="section_native">Native level (kmod / KPM / Zygisk)</string>
+    <string name="section_native_uncovered">Outside the active backend\'s reach</string>
+    <string name="diag_uncovered_caption">Detection surfaces the active backend doesn\'t cover — not a failure of the running module. VPN filesystem paths (e.g. /sys/class/net) are closed by turning on Experimental protection in Settings; other surfaces may need a kernel-level backend (kmod / KPM) where the device supports one.</string>
+    <string name="section_java">Java API level (LSPosed)</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_modules">Modules</string>
+    <string name="dashboard_load_failed_title">Dashboard data unavailable</string>
+    <string name="dashboard_load_failed_message">VPN Hide could not collect the root state needed for this screen. Check your root manager if permission was interrupted, then tap Retry.</string>
+    <string name="dashboard_refresh_failed_message">Refresh failed. Showing the previous dashboard data.</string>
+    <string name="self_targets_error_title">Startup preparation failed</string>
+    <string name="self_targets_error_body_root">VPN Hide could not run a root command. If you denied or interrupted the root prompt, grant access in your root manager, then tap Retry.</string>
+    <string name="self_targets_error_body_incomplete">Root access worked, but VPN Hide could not read part of its startup state (shown below). This is usually temporary — tap Retry.</string>
+    <string name="self_targets_error_body_write">Root access worked, but VPN Hide could not save its updated config (shown below). Tap Retry.</string>
+    <string name="self_targets_error_body_unknown">VPN Hide could not finish its root-side startup (shown below). Tap Retry.</string>
+    <string name="targets_load_failed_title">Hiding data unavailable</string>
+    <string name="targets_load_failed_message">VPN Hide could not collect the root state needed for this tab. Check your root manager if permission was interrupted, then tap Retry.</string>
+    <string name="dashboard_ports">Ports hiding module</string>
+    <string name="dashboard_java_backend">Java backend</string>
+    <string name="dashboard_native_backend">Native backend</string>
+    <string name="dashboard_backend_lsposed">LSPosed</string>
+    <string name="dashboard_backend_kmod">Kmod</string>
+    <string name="dashboard_backend_builtin">Built-in</string>
+    <string name="dashboard_backend_kpm">KPM</string>
+    <string name="dashboard_backend_zygisk">Zygisk</string>
+    <string name="dashboard_backend_line">%1$s · %2$s</string>
+    <string name="dashboard_backend_partial_hooks">partial hooks</string>
+    <string name="dashboard_not_installed">Not installed</string>
+    <string name="dashboard_installed_inactive">Installed, inactive</string>
+    <string name="dashboard_installed_not_verified">Installed, status not verified</string>
+    <string name="dashboard_installed_restart_app">Installed, restart VPN Hide to activate</string>
+    <string name="dashboard_module_installed_reboot_needed">Installed, reboot needed</string>
+    <string name="dashboard_kmod_broken_wrong_variant">Installed, wrong GKI variant</string>
+    <string name="dashboard_kmod_broken_unsupported_kernel">Installed, kernel not supported</string>
+    <string name="dashboard_kmod_broken_no_kprobes">Installed, kernel has no kprobes</string>
+    <string name="dashboard_kmod_broken_unknown_variant">Installed, did not load</string>
+    <string name="dashboard_kmod_broken_ambiguous">Installed, did not load — try the other GKI variant</string>
+    <string name="dashboard_kmod_broken_signature_enforced">Installed, kernel rejects unsigned modules</string>
+    <string name="dashboard_module_broken_activator_missing">Installed, activator missing</string>
+    <string name="dashboard_module_broken_activator_not_executable">Installed, activator not executable</string>
+    <string name="dashboard_active_targets">Active · %d target(s)</string>
+    <string name="dashboard_reboot_needed">Device reboot needed</string>
+    <string name="dashboard_hero_protected_title">VPN hidden</string>
+    <string name="dashboard_hero_protected_subtitle">All hiding layers are active</string>
+    <string name="dashboard_hero_attention_title">Needs attention</string>
+    <string name="dashboard_hero_attention_subtitle">Some checks need a look</string>
+    <string name="dashboard_hero_unprotected_title">VPN visible</string>
+    <string name="dashboard_hero_unprotected_subtitle">Hiding is not active</string>
+    <string name="dashboard_hero_vpnoff_title">VPN is off</string>
+    <string name="dashboard_hero_vpnoff_subtitle">Hiding is inactive without a VPN</string>
+    <string name="dashboard_hero_checking_title">Checking…</string>
+    <string name="dashboard_hero_checking_vpn">Checking the VPN state…</string>
+    <string name="dashboard_hero_checking_suite">Running the hiding checks…</string>
+    <string name="dashboard_hero_checking_config">Applying the configuration change…</string>
+    <string name="dashboard_hero_cannot_check_title">Nothing to check</string>
+    <string name="dashboard_hero_self_excluded_subtitle">VPN Hide isn\'t routed through the VPN</string>
+    <string name="dashboard_hero_restart_title">Restart to check</string>
+    <string name="dashboard_hero_restart_app_subtitle">VPN Hide just enabled hiding for itself; restart the app</string>
+    <string name="dashboard_hero_restart_device_subtitle">A reboot is needed before hiding can be checked</string>
+    <string name="dashboard_hero_could_not_check_title">Couldn\'t check</string>
+    <string name="dashboard_hero_recheck_title">Re-check needed</string>
+    <string name="dashboard_hero_note_probe_unavailable">Diagnostic helper unresponsive</string>
+    <string name="dashboard_hero_note_application_unknown">The last configuration change could not be confirmed</string>
+    <string name="dashboard_hero_note_application_failed">The last configuration change did not apply</string>
+    <string name="dashboard_hero_note_routing_unknown">Couldn\'t determine whether VPN Hide is routed through the VPN</string>
+    <string name="dashboard_hero_note_interrupted">The latest check was interrupted; showing the previous result</string>
+    <string name="dashboard_hero_note_failed">The latest check couldn\'t run; showing the previous result</string>
+    <string name="dashboard_hero_note_results_changed">The VPN or configuration changed since the last check; run it again</string>
+    <string name="dashboard_hero_note_insufficient">The last check could not attribute any vector to a hiding layer</string>
+    <string name="dashboard_summary_modules">Modules</string>
+    <string name="dashboard_summary_issues">Issues</string>
+    <string name="dashboard_native_protection">Native level</string>
+    <string name="dashboard_java_protection">Java API level</string>
+    <string name="dashboard_protection_ok">OK</string>
+    <string name="dashboard_protection_partial">Partial</string>
+    <string name="dashboard_protection_fail">Not working</string>
+    <string name="dashboard_protection_unknown">Not checked</string>
+    <string name="dashboard_protection_no_module">No module</string>
+    <string name="dashboard_protection_not_active">Not active</string>
+    <string name="dashboard_protection_not_verified">Not verified</string>
+    <string name="dashboard_needs_restart">VPN Hide just enabled hiding for itself. Restart VPN Hide (force-stop and reopen) to check hiding — no device reboot needed.</string>
+    <string name="vpn_off_prompt">No active VPN. Turn it on, then tap Retry to run the hiding checks.</string>
+    <string name="self_not_routed_prompt">A VPN is active, but VPN Hide isn\'t routed through it, so there is nothing for these checks to measure. If you use a general VPN client, add VPN Hide to the tunnel (don\'t split-tunnel it out) and tap Retry. Some VPNs route only selected apps and won\'t let you add VPN Hide — then this self-test can\'t run, which is expected, not a failure; judge hiding by whether your target app works.</string>
+    <string name="self_not_routed_accelerators">Using a game accelerator?</string>
+    <string name="vpn_off_retry">Retry</string>
+    <string name="diag_failed_prompt">The hiding checks couldn\'t run — root access may have been denied or a command failed. Tap Retry. This is usually transient.</string>
+
+    <!-- Statistics -->
+    <string name="statistics_title">Interception counters</string>
+    <string name="statistics_subtitle">Runtime events reported by active backends</string>
+    <string name="statistics_backend_detail">%1$s · hooks: %2$d</string>
+    <string name="statistics_backend_unavailable_detail">Native counters unavailable</string>
+    <!-- Headline summary sentence. %1$s = total events count, %2$s = events
+         word, %3$s = apps count, %4$s = apps word, %5$s = methods count,
+         %6$s = methods word. -->
+    <string name="statistics_summary">%1$s %2$s recorded across %3$s %4$s via %5$s %6$s</string>
+    <plurals name="statistics_events_word">
+        <item quantity="one">event</item>
+        <item quantity="other">events</item>
+    </plurals>
+    <plurals name="statistics_apps_word">
+        <item quantity="one">app</item>
+        <item quantity="other">apps</item>
+    </plurals>
+    <plurals name="statistics_methods_word">
+        <item quantity="one">method</item>
+        <item quantity="other">methods</item>
+    </plurals>
+    <string name="statistics_no_data">No runtime statistics yet. Counters appear when a selected app calls an installed hook.</string>
+    <string name="statistics_no_data_supported_backends">No counters yet from backends that support statistics.</string>
+    <string name="statistics_zygisk_native_unavailable">Native counters are not available for Zygisk. Java and Apps counters are still reported by LSPosed.</string>
+    <string name="statistics_kpm_stats_truncated">KPM has more counters than its control channel can return in one snapshot. Partial native totals are hidden; Java and Apps counters are still reported by LSPosed.</string>
+    <string name="statistics_unknown_uid">uid %1$d</string>
+    <string name="statistics_status_ok">OK</string>
+    <string name="statistics_status_partial">Partial</string>
+    <string name="statistics_status_error">Error</string>
+    <string name="statistics_status_no_data">No data</string>
+    <string name="statistics_status_unavailable">Unavailable</string>
+    <string name="statistics_load_failed_title">Statistics unavailable</string>
+    <string name="statistics_load_failed_message">VPN Hide could not collect the root state needed for this tab. Check your root manager if permission was interrupted, then tap Retry.</string>
+    <string name="statistics_refresh_failed_message">Refresh failed. Showing the previous statistics data.</string>
+    <string name="statistics_apps_header">Apps probing VPN</string>
+    <string name="statistics_apps_caption">Cumulative since boot. Tap an app for the full per-hook breakdown.</string>
+    <string name="statistics_capture_title">Capture session</string>
+    <string name="statistics_capture_intro">See exactly which VPN checks an app runs:</string>
+    <string name="statistics_capture_step1">Tap Start capture below.</string>
+    <string name="statistics_capture_step2">Switch to the app you want to test and use it for a bit.</string>
+    <string name="statistics_capture_step3">Every VPN check it makes shows up in the list below.</string>
+    <string name="statistics_capture_start">Start capture</string>
+    <string name="statistics_capture_live">Capturing · %1$s · apps: %2$d</string>
+    <string name="statistics_capture_active_hint">Switch to the app you are testing and use it — probes show up below as they happen.</string>
+    <string name="statistics_capture_stop">Stop</string>
+    <string name="statistics_capture_apps_header">Probes this session</string>
+    <string name="statistics_capture_hint">What the tested app probed since this session started. Tap for the per-hook breakdown.</string>
+    <string name="statistics_capture_empty">Waiting for probes… switch to the app you are testing and use it.</string>
+    <string name="statistics_capture_captured">Captured · %1$s · apps: %2$d</string>
+    <string name="statistics_capture_stopped_note">Session stopped — these results stay until you start a new capture or clear them.</string>
+    <string name="statistics_capture_stopped_empty">No probes were captured this session.</string>
+    <string name="statistics_capture_new">New capture</string>
+    <string name="statistics_capture_clear">Clear</string>
+    <!-- Detection methods (per-app breakdown) -->
+    <string name="method_routes">Routing table</string>
+    <string name="method_interfaces">Network interfaces</string>
+    <string name="method_interface_ioctl">Interface query (ioctl)</string>
+    <string name="method_socket_binding">Socket interface binding</string>
+    <string name="method_policy_rules">Routing policy rules</string>
+    <string name="method_network_capabilities">NetworkCapabilities</string>
+    <string name="method_link_properties">LinkProperties</string>
+    <string name="method_network_info">NetworkInfo</string>
+    <string name="method_network_handle">Network handle</string>
+    <string name="method_connectivity_service">ConnectivityService</string>
+    <string name="method_package_enumeration">Package enumeration</string>
+    <!-- Detection method descriptions: what the probe is + how it reveals a VPN -->
+    <string name="method_desc_routes">An app reads the routing table (/proc/net/route or netlink). A VPN installs a catch-all default route through its tunnel interface — its presence gives the VPN away.</string>
+    <string name="method_desc_interfaces">An app enumerates network interfaces and their addresses (getifaddrs / netlink). A VPN appears as an extra tunNN interface with an address that doesn\'t match Wi-Fi or cellular.</string>
+    <string name="method_desc_interface_ioctl">An app queries interfaces directly via ioctl (SIOCGIFCONF / SIOCGIFFLAGS). The VPN tunnel interface shows up in the list or reports as up.</string>
+    <string name="method_desc_socket_binding">An app binds a socket by interface name or index (SO_BINDTODEVICE / SO_BINDTOIFINDEX). Whether the bind succeeds can reveal a hidden VPN interface or route traffic through it.</string>
+    <string name="method_desc_policy_rules">An app reads policy routing rules (RTM_GETRULE). A VPN adds rules that steer traffic into the tunnel, which betray its presence.</string>
+    <string name="method_desc_network_capabilities">An app queries NetworkCapabilities. An active VPN sets the VPN transport flag — a direct signal that a VPN is up.</string>
+    <string name="method_desc_link_properties">An app reads LinkProperties. A VPN exposes its tunNN interface name, VPN routes and DNS servers.</string>
+    <string name="method_desc_network_info">An app checks NetworkInfo (legacy API). An active VPN reports type VPN instead of mobile or Wi-Fi.</string>
+    <string name="method_desc_network_handle">An app resolves the active Network handle. A VPN returns its own virtual network instead of the physical one.</string>
+    <string name="method_desc_connectivity_service">An app lists all networks or subscribes to network callbacks via ConnectivityService. The VPN network shows up in the list or through callbacks.</string>
+    <string name="method_desc_package_enumeration">An app lists installed packages or queries VpnService components. The presence of known VPN apps reveals VPN use.</string>
+    <string name="surface_java">Java API</string>
+    <string name="surface_native">Native</string>
+    <string name="surface_package">Packages</string>
+
+    <string name="dashboard_install_recommendation_title">Installation recommendation</string>
+    <string name="dashboard_install_recommendation_device">Your device: %1$s, kernel %2$s</string>
+    <string name="dashboard_install_recommendation_kmi_note">\"%1$s\" in the kernel version is the GKI Kernel Module Interface tag — it identifies the kernel\'s binary interface to modules, not your Android OS release.</string>
+    <string name="dashboard_install_recommendation_kmod">Kernel module is recommended. Download %1$s.</string>
+    <string name="dashboard_install_recommendation_kmod_ambiguous">Kernel module is recommended. Your kernel\'s GKI branch isn\'t identifiable from uname -r, so try %1$s first; if it doesn\'t load into the kernel after reboot, install %2$s instead.</string>
+    <string name="dashboard_install_recommendation_zygisk">Kernel module is not supported for your device. Install %1$s.</string>
+    <string name="dashboard_install_recommendation_zygisk_warning">Banking and payment apps may detect Zygisk hooks when Native is enabled for them. Leave Native off for those apps and rely on LSPosed (Java-level) hiding.</string>
+    <string name="dashboard_install_recommendation_kpm">KPM is recommended for your kernel — a single universal module that hides at the kernel level, invisible to anti-tamper. Download %1$s.</string>
+    <string name="dashboard_install_recommendation_kpm_needs_runtime">KPM is recommended for your kernel — kernel-level hiding, invisible to anti-tamper. It needs the KPatch-Next-Module installed first. If you\'d rather not install that, use vpnhide-zygisk.zip instead. KPM artifact: %1$s.</string>
+    <string name="dashboard_install_recommendation_kmod_kpm_alt">The kernel module is the stable, most-tested choice. KPM is an alternative — one universal module, no GKI variant to match — useful if the kernel module won\'t load into your kernel (wrong variant, or the kernel enforces module signatures).</string>
+    <string name="dashboard_install_recommendation_download">Download %1$s</string>
+    <string name="dashboard_install_recommendation_all_releases">All releases</string>
+    <string name="dashboard_issue_kpm_capable_but_zygisk">Your kernel supports the stealthier KPM, but only Zygisk is installed. Zygisk is detectable by banking/payment apps; KPM hides at the kernel level. Consider installing %1$s.</string>
+    <!-- Community / contact modal -->
+    <string name="contact_title">Community &amp; feedback</string>
+    <string name="contact_body">Questions, bug reports, or feedback? Reach the author here.</string>
+    <string name="contact_github">GitHub Issues</string>
+    <string name="contact_github_sub">Report bugs and request features</string>
+    <string name="contact_telegram">Telegram group</string>
+    <string name="contact_telegram_sub">Chat with the community and the author</string>
+    <string name="contact_4pda">4PDA thread</string>
+    <string name="contact_4pda_sub">Discussion on the 4PDA forum</string>
+    <string name="contact_button">Contact the author</string>
+    <string name="contact_close">Close</string>
+    <string name="settings_community_section">Community</string>
+    <string name="settings_community">Community &amp; feedback</string>
+    <string name="settings_community_sub">Author contacts: GitHub, Telegram, 4PDA</string>
+    <string name="settings_donate">Support the project</string>
+    <string name="settings_donate_sub">Boosty or crypto</string>
+    <string name="donate_title">Support the project</string>
+    <string name="donate_body">VPN Hide is free, has no ads and sends nothing anywhere. There will be no paid features — donating unlocks nothing. If the app turned out useful, you can chip in for its development.</string>
+    <string name="donate_boosty">Boosty</string>
+    <string name="donate_boosty_sub">Card payment, one-off or recurring</string>
+    <string name="donate_usdt">USDT (TRC20)</string>
+    <string name="donate_gram">GRAM</string>
+    <string name="donate_ltc">LTC</string>
+    <string name="donate_btc">BTC</string>
+    <string name="donate_copied">Address copied to clipboard</string>
+    <string name="donate_close">Close</string>
+    <string name="donate_banner">VPN Hide is free and has no ads. If it is useful to you, you can support its development.</string>
+    <string name="donate_banner_support">Support</string>
+    <string name="donate_banner_hide">Hide</string>
+
+    <!-- Import of a pre-1.0 configuration left on disk -->
+    <string name="legacy_import_banner">A configuration from a version before 1.0 was found on this device: %1$d apps. Your current setup already has apps configured, so it was not imported automatically.</string>
+    <string name="legacy_import_banner_action">Review</string>
+    <string name="legacy_import_banner_hide">Hide</string>
+    <string name="legacy_import_title">Import old configuration</string>
+    <string name="legacy_import_summary">Found %1$d apps: Java %2$d, Native %3$d, Apps %4$d, Ports %5$d, hidden %6$d.</string>
+    <string name="legacy_import_unresolved">%1$d app-hiding entries were saved as UIDs that no longer match an installed app and will be skipped.</string>
+    <string name="legacy_import_explain">Merge keeps everything configured now and adds the old roles on top. Replace drops the current app list and uses the old one instead; auto-hide settings and VPN Hide\'s own entry are kept either way. Delete removes the old files without reading them — pick it if you have already set everything up again and just want them off the device. All three delete the files; this cannot be undone.</string>
+    <string name="legacy_import_merge">Merge</string>
+    <string name="legacy_import_replace">Replace</string>
+    <string name="legacy_import_discard">Delete without importing</string>
+    <string name="legacy_import_running">Working…</string>
+    <string name="legacy_import_done">Imported %1$d apps.</string>
+    <string name="legacy_import_discarded">The old files were deleted. Nothing was imported.</string>
+    <string name="legacy_import_nothing">Nothing left to import — the old files are already gone.</string>
+    <string name="legacy_import_failed">Import failed (%1$s). Root access may have been denied.</string>
+    <!-- Full reset / leftover cleanup -->
+    <string name="settings_reset_section">Reset</string>
+    <string name="reset_button">Remove leftover files</string>
+    <string name="reset_button_sub">Delete all config, state and target files VPN Hide left on the device</string>
+    <string name="reset_title">Remove leftover files</string>
+    <string name="reset_warning">This permanently deletes every config, state, statistics and target file VPN Hide and its modules wrote outside their module folders. This cannot be undone.</string>
+    <string name="reset_instructions">Do this only after you have: removed all VPN Hide modules in your root manager, disabled the VPN Hide LSPosed module, and rebooted. Module folders, the app itself and runtime state are not touched here — they go away with the steps above. For a built-in backend, also boot a kernel without VPN Hide; removing its companion module does not remove the kernel hooks.</string>
+    <string name="reset_checking">Checking module state…</string>
+    <string name="reset_running">Deleting files…</string>
+    <string name="reset_blocked_intro">Not ready yet — VPN Hide is still active. Remove these and reboot first:</string>
+    <string name="reset_blocker_kmod">Kernel module (.ko) is still installed</string>
+    <string name="reset_blocker_kpm">KPM is still installed</string>
+    <string name="reset_blocker_zygisk">Zygisk module is still installed</string>
+    <string name="reset_blocker_ports">Ports module is still installed</string>
+    <string name="reset_blocker_kernel">Kernel hooks are still present. A loaded module needs a reboot after removal; a built-in backend requires a kernel without VPN Hide.</string>
+    <string name="reset_blocker_lsposed">LSPosed hook is still active</string>
+    <string name="reset_confirm">Delete everything</string>
+    <string name="reset_done_body">Done. All leftover files were removed. You can now uninstall VPN Hide.</string>
+    <string name="reset_failed_body">Could not remove the files. Make sure root access is granted and try again.</string>
+    <string name="reset_uninstall">Uninstall VPN Hide</string>
+    <string name="reset_close">Close</string>
+    <string name="dashboard_issues">Errors (%d)</string>
+    <string name="dashboard_warnings">Warnings (%d)</string>
+    <string name="dashboard_info">Info (%d)</string>
+    <string name="dashboard_issue_checks_failed">Not all hiding checks passed.</string>
+    <string name="dashboard_action_details">Details</string>
+    <string name="dashboard_action_learn_more">Learn more</string>
+    <string name="dashboard_issue_kmod_capable_but_zygisk">Your kernel supports the kernel module — it hooks in kernel space and is invisible to anti-tamper checks. Zygisk works too, but banking and payment apps may detect its hooks when Native is enabled for them. Install %1$s and uninstall the Zygisk module for cleaner coverage.</string>
+    <string name="dashboard_issue_native_conflict_kernel">A kernel backend (.ko or built-in) and KPM are both active. They hook the same kernel functions and can freeze the device. Keep only one kernel backend; with a built-in kernel, remove KPM.</string>
+    <string name="dashboard_issue_native_conflict_deferred">The kernel module (.ko) and the KPM are both installed. The KPM stood down at boot to avoid a freeze, so it isn\'t doing anything. Keep only one — uninstall the KPM (or the kernel module).</string>
+    <string name="dashboard_issue_kpm_awaiting_superkey">The KPM is installed but inactive: APatch/FolkPatch could not load it with the trusted su token. Save your SuperKey in Settings → Security, then reboot to activate native hiding.</string>
+    <string name="dashboard_issue_module_reboot_to_activate">The %1$s module is installed but not active yet — reboot the device to activate it.</string>
+    <string name="dashboard_issue_module_activator_missing">The %1$s module installation is corrupted: its activator is missing (%2$s). Reinstall the module ZIP from the latest release.</string>
+    <string name="dashboard_issue_module_activator_not_executable">The %1$s module installation is corrupted: its activator is not executable (%2$s). Reinstall the module ZIP from the latest release.</string>
+    <string name="dashboard_issue_kpm_bundle_activator_missing">The KPM module installation is corrupted: its activator is missing (%1$s). Install the complete vpnhide-kpm.zip as an APM/Magisk-compatible module through your root manager’s Modules screen; do not extract or load the inner vpnhide.kpm file by itself.</string>
+    <string name="dashboard_issue_kpm_bundle_activator_not_executable">The KPM module installation is corrupted: its activator is not executable (%1$s). Install the complete vpnhide-kpm.zip as an APM/Magisk-compatible module through your root manager’s Modules screen; do not extract or load the inner vpnhide.kpm file by itself.</string>
+    <string name="dashboard_issue_kpm_unsupported_kernel">KPM is installed but cannot load on kernel %1$s because this kernel family has no validated offset table. Use the Zygisk backend instead.</string>
+    <string name="dashboard_issue_kpm_standalone_install">Invalid KPM installation detected: KernelPatch loaded the standalone vpnhide.kpm file, but the vpnhide-kpm.zip module is not installed. The .kpm file alone has no VPN Hide activator, boot scripts, or configuration delivery, so protection will not work correctly. Remove or unload the standalone “vpnhide” entry in APatch/KPatch-Next (if it was embedded, repatch the boot image without it), install the complete vpnhide-kpm.zip from the Modules screen, then reboot.</string>
+    <string name="dashboard_issue_kpm_needs_superkey">KPM is installed and the KernelPatch runtime answered, but it refused the module control call — VPN Hide has no SuperKey saved, so it could only authenticate with the trusted su token. Save your SuperKey in Settings → Security (the same one you set in APatch/FolkPatch) and tap Refresh. Reinstalling the zip does not help.</string>
+    <string name="dashboard_issue_kpm_needs_runtime">KPM is installed, but the kernel is not patched with a KernelPatch runtime to load it. Install the KPatch-Next-Module and patch your kernel from its interface (it works on both Magisk and KernelSU). If that does not work, use APatch or FolkPatch instead.</string>
+    <string name="dashboard_issue_native_partial_hooks">The native backend loaded, but only %1$d of %2$d kernel hooks installed on this kernel — it could not resolve: %3$s. The detection surfaces behind them are not covered by this backend; another layer may still close them. Reinstalling does not help: the functions are named differently (or absent) in this kernel build.</string>
+    <string name="dashboard_issue_kpm_load_failed">KPM installed but failed to load: %1$s. Use Settings → Debugging → Collect debug log to attach the full boot-time output to a bug report, or reinstall vpnhide-kpm.zip from the latest release.</string>
+    <string name="dashboard_issue_multiple_native">More than one native backend is installed. Only one can be active at a time (priority: kernel module, then KPM, then Zygisk); the others sit idle. Uninstall the ones you don\'t use to keep things clean.</string>
+    <string name="dashboard_issue_debug_logging_on">Debug logging is enabled. VPN Hide is writing verbose lines to logcat that anyone with root can read. Turn it off in Settings → For developers after you\'ve finished collecting a bug report.</string>
+    <string name="dashboard_issue_agent_bridge_on">Agent control is enabled. VPN Hide is running a local debug bridge whose open port lets other apps on this device detect VPN Hide. Turn it off in Settings → For developers when you\'re done.</string>
+    <string name="dashboard_issue_selinux_permissive">SELinux is Permissive. Six detection vectors VPN Hide relies on the kernel to block (RTM_GETROUTE, /proc/net/{tcp,udp,dev,fib_trie}, /sys/class/net) are reachable to selected apps. Run `setenforce 1` and investigate what disabled it.</string>
+    <string name="dashboard_issue_self_multi_profile">VPN Hide is installed in %1$d profiles. The main-profile copy is the one that matters — LSPosed hooks system_server, which runs in the main profile only, and the picker there already sees apps from every profile and applies filters to all of them. Extra copies in secondary profiles are redundant and race each other\'s Saves to the shared config. Uninstall from work profile / Second Space / other secondary profiles.</string>
+    <string name="dashboard_issue_no_native">No Native backend installed. Install the recommended Native backend for full hiding.</string>
+    <string name="dashboard_issue_lsposed_not_installed">LSPosed/Vector is not installed. Install it and enable the VPN Hide module for System Framework.</string>
+    <string name="dashboard_issue_reboot">LSPosed is configured correctly, but its hooks are not active yet. Reboot the device to activate them.</string>
+    <string name="dashboard_issue_lsposed_config_unreadable">Failed to read LSPosed/Vector configuration. Reopen LSPosed/Vector, verify that VPN Hide is enabled there, and then reopen VPN Hide.</string>
+    <string name="dashboard_issue_lsposed_not_enabled">VPN Hide is present in LSPosed/Vector, but the module is disabled. Enable VPN Hide in LSPosed/Vector and keep System Framework in its scope.</string>
+    <string name="dashboard_issue_lsposed_no_system_scope">VPN Hide is enabled in LSPosed/Vector, but System Framework is missing from its scope. Add System Framework to the VPN Hide scope in LSPosed/Vector.</string>
+    <string name="dashboard_issue_lsposed_extra_scope">VPN Hide should stay scoped only to System Framework in LSPosed/Vector. Remove these apps from the VPN Hide scope: %1$s. Use the Hiding tab in VPN Hide for filtering instead.</string>
+    <string name="dashboard_issue_lsposed_field_rename">AOSP field rename detected on Android SDK %2$s: %1$s. Java-layer hiding is degraded for the affected hooks (they were skipped at install time to avoid logcat-spam from per-call NoSuchFieldError). Please file an issue at github.com/okhsunrog/vpnhide/issues with this list so the hooks can be updated for your Android version.</string>
+    <string name="dashboard_issue_lsposed_install_failures">LSPosed/Vector reported hook install failures: %1$s. Collect a debug log and attach it to the issue so the failed hook can be fixed.</string>
+    <string name="dashboard_issue_no_targets">No target apps configured. Open Hiding and choose the apps you need.</string>
+    <string name="dashboard_issue_ports_no_observers">Ports hiding module is installed, but no apps have Ports enabled. Open Hiding and enable Ports for the apps you need.</string>
+    <string name="dashboard_issue_ports_rules_inactive">Ports is enabled for apps, but iptables rules are not active. Reboot or tap Save in Hiding; if it stays this way, collect a debug log so Ports load_status/load_log are included.</string>
+    <string name="dashboard_issue_ports_apply_failed">Ports is enabled for apps, but iptables rules are not active. Last apply failed: %1$s. Collect a debug log so Ports load_status/load_log are included.</string>
+    <string name="dashboard_issue_version_mismatch">LSPosed module version mismatch: running %1$s, installed %2$s. Reboot the device to apply the update.</string>
+    <string name="dashboard_issue_update_kmod">Kernel module version %1$s is older than app version %2$s. Open KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_kmod_named">Kernel module version %1$s is older than app version %2$s. Install %3$s from the latest release via KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_zygisk">Zygisk version %1$s is older than app version %2$s. Open KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_app_for_kmod">Kernel module version %1$s is newer than app version %2$s. Update the VPN Hide app.</string>
+    <string name="dashboard_issue_update_builtin">Built-in backend module version %1$s is older than app version %2$s. Open KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_app_for_builtin">Built-in backend module version %1$s is newer than app version %2$s. Update the VPN Hide app.</string>
+    <string name="dashboard_issue_builtin_version_mismatch">Built-in backend module version mismatch: module %1$s, app %2$s. Open KernelSU/Magisk → Modules to update the module.</string>
+    <string name="dashboard_issue_update_app_for_zygisk">Zygisk version %1$s is newer than app version %2$s. Update the VPN Hide app.</string>
+    <string name="dashboard_issue_kmod_version_mismatch">Kernel module version mismatch: module %1$s, app %2$s. Open KernelSU/Magisk → Modules to update the module.</string>
+    <string name="dashboard_issue_zygisk_version_mismatch">Zygisk version mismatch: module %1$s, app %2$s. Open KernelSU/Magisk → Modules to update the module.</string>
+    <string name="dashboard_issue_update_ports">Ports module version %1$s is older than app version %2$s. Open KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_app_for_ports">Ports module version %1$s is newer than app version %2$s. Update the VPN Hide app.</string>
+    <string name="dashboard_issue_ports_version_mismatch">Ports module version mismatch: module %1$s, app %2$s. Open KernelSU/Magisk → Modules to update the module.</string>
+    <string name="dashboard_issue_update_kpm">KPM version %1$s is older than app version %2$s. Open KernelSU/Magisk → Modules to update.</string>
+    <string name="dashboard_issue_update_app_for_kpm">KPM version %1$s is newer than app version %2$s. Update the VPN Hide app.</string>
+    <string name="dashboard_issue_kpm_version_mismatch">KPM version mismatch: module %1$s, app %2$s. Open KernelSU/Magisk → Modules to update the module.</string>
+    <string name="dashboard_running_version">Running module version: %s</string>
+
+    <!-- kmod variant / load diagnostics -->
+    <string name="dashboard_issue_kmod_wrong_variant">Wrong kernel module variant: installed %1$s, your kernel needs %2$s. Uninstall the current kmod and install %3$s from the latest release.</string>
+    <string name="dashboard_issue_kmod_unknown_variant">Kernel module is installed but not loading, and the zip doesn\'t identify which GKI variant it was built for. Reinstall %1$s from the latest release to make sure it matches your kernel.</string>
+    <string name="dashboard_issue_kmod_ambiguous_try_alternative">Kernel module %1$s failed to load this boot. Your kernel\'s GKI branch isn\'t identifiable from uname -r, so install %2$s instead.</string>
+    <string name="dashboard_issue_kmod_load_failed">Kernel module failed to load. insmod error: %1$s. Use Settings → Debugging → Collect debug log to attach the full boot-time insmod output to a bug report.</string>
+    <string name="dashboard_issue_kmod_signature_enforced">Your kernel enforces module signature verification, so the unsigned kernel module can\'t load (insmod failed with EKEYREJECTED — \"Key was rejected by service\"). Magisk can\'t disable this. Switch to KernelSU Next in GKI mode — it removes the enforcement and the kmod loads. On GKI kernels the kernel module is the right tool; don\'t fall back to Zygisk, whose in-process hooks are easily detected by banking and anti-fraud apps.</string>
+    <string name="dashboard_issue_kmod_not_supported_kernel">Your kernel (%1$s) has no matching vpnhide-kmod variant. Uninstall the kmod module and install %2$s instead.</string>
+    <string name="dashboard_issue_kprobes_missing">Your kernel was built without CONFIG_KRETPROBES. The VPN Hide kernel module cannot work on this kernel. Uninstall kmod and use vpnhide-zygisk.zip instead.</string>
+
+    <!-- Update -->
+    <string name="update_available_title">Update available</string>
+    <string name="update_available_subtitle">Version %1$s is available</string>
+    <string name="update_download">Download</string>
+    <string name="update_notification_channel_name">Updates</string>
+    <string name="update_notification_channel_description">VPN Hide release notifications</string>
+    <string name="update_notification_title">Update available</string>
+    <string name="update_notification_body">Version %1$s is available. Tap to download.</string>
+    <string name="background_update_prompt_title">Check for updates automatically?</string>
+    <string name="background_update_prompt_body">VPN Hide can check GitHub once a day and notify you when a new version is available. Android may delay background checks to save battery.</string>
+    <string name="background_update_prompt_enable">Enable</string>
+    <string name="background_update_prompt_not_now">Not now</string>
+
+    <!-- Changelog -->
+    <string name="changelog_title">What\'s new in v%1$s</string>
+    <string name="changelog_section_added">Added</string>
+    <string name="changelog_section_changed">Changed</string>
+    <string name="changelog_section_fixed">Fixed</string>
+    <string name="changelog_section_removed">Removed</string>
+    <string name="changelog_section_deprecated">Deprecated</string>
+    <string name="changelog_section_security">Security</string>
+    <string name="changelog_section_notes">Notes</string>
+
+    <!-- Native check names (technical, not translatable) -->
+    <string name="check_ioctl_flags" translatable="false">ioctl SIOCGIFFLAGS tun0</string>
+    <string name="check_ioctl_mtu" translatable="false">ioctl SIOCGIFMTU tun0</string>
+    <string name="check_ioctl_conf" translatable="false">ioctl SIOCGIFCONF enum</string>
+    <string name="check_getifaddrs" translatable="false">getifaddrs() enum</string>
+    <string name="check_so_bindtodevice" translatable="false">setsockopt SO_BINDTODEVICE tun0</string>
+    <string name="check_netlink_getlink" translatable="false">netlink RTM_GETLINK</string>
+    <string name="check_netlink_getroute" translatable="false">netlink RTM_GETROUTE</string>
+    <string name="check_netlink_getrule" translatable="false">netlink RTM_GETRULE</string>
+    <string name="check_proc_route" translatable="false">/proc/net/route</string>
+    <string name="check_proc_ipv6_route" translatable="false">/proc/net/ipv6_route</string>
+    <string name="check_proc_if_inet6" translatable="false">/proc/net/if_inet6</string>
+    <string name="check_proc_dev" translatable="false">/proc/net/dev</string>
+    <string name="check_sys_class_net" translatable="false">/sys/class/net</string>
+    <string name="check_proc_sys_net" translatable="false">/proc/sys/net/*/{conf,neigh}</string>
+    <string name="check_net_iface_enum" translatable="false">NetworkInterface enum</string>
+
+    <!-- Java/LSPosed check names (technical, not translatable) -->
+    <string name="check_has_transport_vpn" translatable="false">hasTransport(VPN)</string>
+    <string name="check_has_capability_not_vpn" translatable="false">hasCapability(NOT_VPN)</string>
+    <string name="check_transport_info" translatable="false">getTransportInfo()</string>
+    <string name="check_all_networks_vpn" translatable="false">getAllNetworks() VPN scan</string>
+    <string name="check_network_for_type_vpn" translatable="false">getNetworkForType(TYPE_VPN)</string>
+    <string name="check_active_network_handle" translatable="false">ActiveNetwork handle</string>
+    <string name="check_all_networks_handles" translatable="false">getAllNetworks() handles</string>
+    <string name="check_active_network_vpn" translatable="false">ActiveNetwork transports</string>
+    <string name="check_network_callback" translatable="false">NetworkCallback (push)</string>
+    <string name="check_link_properties" translatable="false">LinkProperties ifname</string>
+    <string name="check_link_properties_routes" translatable="false">LinkProperties routes</string>
+    <string name="check_network_info_vpn" translatable="false">getNetworkInfo(TYPE_VPN)</string>
+    <string name="check_network_view" translatable="false">Network model coherence</string>
+
+    <!-- Settings screen -->
+    <string name="settings_title">Settings</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_back">Back</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_interaction">Interaction</string>
+    <string name="settings_theme_mode">Theme</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_dark">Dark</string>
+    <string name="settings_dynamic_color">Material You colors</string>
+    <string name="settings_dynamic_color_sub">Use a palette derived from the wallpaper</string>
+    <string name="settings_amoled">AMOLED black</string>
+    <string name="settings_amoled_sub">Pure black surfaces in dark theme</string>
+    <string name="settings_squircle">Squircle corners</string>
+    <string name="settings_squircle_sub">iOS-style continuous corners</string>
+    <string name="settings_haptics">Haptic feedback</string>
+    <string name="settings_haptics_sub">Vibrate on taps and toggles</string>
+    <string name="settings_animations">Animations</string>
+    <string name="settings_animations_sub">Springy transitions and shape morphing</string>
+    <string name="settings_full_role_labels">Full role labels</string>
+    <string name="settings_full_role_labels_sub">Show Java / Native / Apps / Ports instead of J / N / A / P</string>
+    <string name="settings_updates_section">Updates</string>
+    <string name="settings_background_update_checks">Automatic update checks</string>
+    <string name="settings_background_update_checks_sub">Check once a day in the background and notify when a new release is available.</string>
+    <string name="settings_diagnostics_section">Diagnostics</string>
+    <string name="settings_experimental_protection">Experimental protection</string>
+    <string name="settings_filesystem_hiding">Hide VPN filesystem paths</string>
+    <string name="settings_filesystem_hiding_sub">Experimental: kernel backends intercept global VFS paths, while Zygisk provides best-effort libc filtering inside selected apps. No known real-world apps currently rely on this detection vector; standard Native protection should normally be sufficient.</string>
+    <string name="settings_filesystem_hiding_unavailable">Requires a kmod, KPM, or Zygisk native backend.</string>
+    <string name="settings_filesystem_hiding_disabled">Off — standard Native protection is recommended.</string>
+    <string name="settings_filesystem_hiding_active">Active for selected Native targets.</string>
+    <string name="settings_filesystem_hiding_pending_enable">Will be enabled after reboot.</string>
+    <string name="settings_filesystem_hiding_pending_disable">Will be disabled after reboot.</string>
+    <string name="settings_filesystem_hiding_pending_enable_zygisk">Restart selected apps to enable it.</string>
+    <string name="settings_filesystem_hiding_pending_disable_zygisk">Restart selected apps to disable it.</string>
+    <string name="settings_filesystem_hiding_boot_error">Could not read the boot setting: %1$s</string>
+    <string name="settings_filesystem_hiding_setup_error">The active backend could not install its filesystem hooks. Check Diagnostics for details.</string>
+    <string name="settings_filesystem_hiding_confirm_title">Enable experimental filesystem hooks?</string>
+    <string name="settings_filesystem_hiding_confirm_body">These global VFS hooks may slow filesystem operations and are not currently needed for known real-world apps. Ordinary Native protection should normally be sufficient. Enable them only for explicit filesystem-path detection testing; a reboot is required.</string>
+    <string name="settings_filesystem_hiding_confirm_body_zygisk">Zygisk will add best-effort libc filesystem hooks inside selected apps. Raw syscalls and path aliases can bypass them. Enable this only for explicit filesystem-path detection testing; selected apps must be restarted.</string>
+    <string name="settings_filesystem_hiding_enable">Enable anyway</string>
+    <string name="settings_filesystem_hiding_saved">Saved. Reboot to apply the change.</string>
+    <string name="settings_filesystem_hiding_saved_zygisk">Saved. Restart selected apps to apply the change.</string>
+    <string name="settings_filesystem_hiding_failed">Failed to save the filesystem hiding setting.</string>
+    <string name="native_hooks_filesystem_hiding_disabled">The filesystem-path hook is not enabled in Settings. Enable it under Settings → Experimental protection, then restart target apps for Zygisk or reboot for kmod/KPM before relying on it.</string>
+    <string name="dashboard_issue_filesystem_hiding_pending_enable">Experimental filesystem-path hiding is enabled in Settings but is waiting for a reboot.</string>
+    <string name="dashboard_issue_filesystem_hiding_pending_disable">Experimental filesystem-path hiding is still active until the next reboot.</string>
+    <string name="dashboard_issue_filesystem_hiding_pending_enable_zygisk">Filesystem-path hiding is enabled; restart selected apps to install the Zygisk hooks.</string>
+    <string name="dashboard_issue_filesystem_hiding_pending_disable_zygisk">Filesystem-path hiding remains active in running target apps until they restart.</string>
+    <string name="dashboard_issue_filesystem_hiding_boot_error">Filesystem-path hiding could not read its boot setting: %1$s</string>
+    <string name="dashboard_issue_filesystem_hiding_setup_error">Experimental filesystem-path hiding was requested, but the active backend failed to install its hooks.</string>
+    <string name="settings_diagnostics_title">Detailed diagnostics</string>
+    <string name="settings_diagnostics_sub">Run the full hiding check suite</string>
+    <string name="settings_debug_section">Debugging</string>
+    <string name="settings_agent_control">Agent control</string>
+    <string name="settings_agent_control_sub">Start the debug localhost bridge for host MCP tools over adb</string>
+    <string name="settings_developer_section">For developers</string>
+    <string name="settings_developer_sub">Changelog, version checks, the agent bridge and debug logging</string>
+    <string name="settings_suppress_changelog">Skip the changelog</string>
+    <string name="settings_suppress_changelog_sub">Don\'t open the list of changes on the first launch after the version changes. Useful when rebuilding the app several times a day.</string>
+    <string name="settings_ignore_version_mismatch">Ignore version mismatches</string>
+    <string name="settings_ignore_version_mismatch_sub">Drop every Dashboard notice about module, LSPosed hook and app versions drifting apart. The versions themselves stay on the cards.</string>
+    <string name="settings_config_section">Configuration</string>
+    <string name="settings_config_backup_title">Config backup</string>
+    <string name="settings_config_backup_sub">Save or restore the canonical JSON config</string>
+    <string name="settings_config_export">Export JSON</string>
+    <string name="settings_config_import">Import JSON</string>
+    <string name="settings_config_import_note">Import replaces the current config and reapplies installed modules.</string>
+    <string name="settings_config_export_done">Config exported.</string>
+    <string name="settings_config_export_failed">Config export failed.</string>
+    <string name="settings_config_import_done">Config imported.</string>
+    <string name="settings_config_import_invalid">Import failed: invalid config JSON.</string>
+    <string name="settings_config_import_root_failed">Import failed: root config write failed.</string>
+    <string name="settings_legacy_import_title">Pre-1.0 configuration</string>
+    <string name="settings_legacy_import_sub">%1$d apps left by an older version — import or delete</string>
+    <string name="settings_package_list_title">Package list export</string>
+    <string name="settings_package_list_sub">Copy or save package IDs for VPN clients</string>
+    <string name="settings_package_list_dialog_body">Export package IDs from the saved hiding config. The JSON backup above remains the full VPN Hide config.</string>
+    <string name="settings_package_list_source">Source</string>
+    <string name="settings_package_list_source_java">Java</string>
+    <string name="settings_package_list_source_native">Native</string>
+    <string name="settings_package_list_source_app_hiding">Apps hiding</string>
+    <string name="settings_package_list_source_ports">Ports</string>
+    <string name="settings_package_list_source_all">All hiding roles</string>
+    <string name="settings_package_list_format">Format</string>
+    <string name="settings_package_list_format_comma">Comma-separated</string>
+    <string name="settings_package_list_format_lines">One package per line</string>
+    <string name="settings_package_list_count">%1$d package IDs</string>
+    <string name="settings_package_list_empty">No package IDs for this source.</string>
+    <string name="settings_package_list_copy">Copy</string>
+    <string name="settings_package_list_save">Save .txt</string>
+    <string name="settings_package_list_copied">Package list copied.</string>
+    <string name="settings_package_list_saved">Package list saved.</string>
+    <string name="settings_package_list_save_failed">Package list export failed.</string>
+    <string name="settings_advanced_protection">Advanced hiding</string>
+    <string name="settings_auto_hide_vpn_services">Auto-hide VPN apps</string>
+    <string name="settings_auto_hide_vpn_services_sub">Hide installed apps that declare Android VpnService from apps with the Apps role.</string>
+    <string name="settings_auto_hide_vpn_name">Also match VPN in app names</string>
+    <string name="settings_auto_hide_vpn_name_sub">Low-confidence heuristic for clones and renamed VPN clients. Off by default.</string>
+    <string name="settings_hidden_apps">VPN app hiding</string>
+    <string name="settings_hidden_apps_sub">%1$d hidden: %2$d automatic, %3$d manual</string>
+    <string name="settings_hidden_apps_excluded_sub">%1$d auto-hide exclusions</string>
+    <string name="settings_hidden_apps_empty">No apps match this filter.</string>
+    <string name="settings_hidden_help_body">This page controls which VPN-related packages are hidden from apps that have the Apps role on the Hiding tab. VPN apps can be selected automatically from VpnService declarations or name matching, selected manually, or excluded from automatic hiding when a match is wrong.</string>
+    <string name="settings_hidden_filter_all">All</string>
+    <string name="settings_hidden_filter_automatic">Automatic</string>
+    <string name="settings_hidden_filter_manual">Manual</string>
+    <string name="settings_hidden_filter_excluded">Excluded</string>
+    <string name="settings_hidden_chip_auto">Auto</string>
+    <string name="settings_hidden_chip_manual">Manual</string>
+    <string name="settings_hidden_chip_excluded">Excluded</string>
+    <string name="settings_hidden_chip_unavailable">Unavailable</string>
+    <string name="settings_hidden_reason_vpn_service">VpnService</string>
+    <string name="settings_hidden_reason_name">Name match</string>
+    <string name="settings_unavailable_configured_title">Unavailable configured apps</string>
+    <string name="settings_unavailable_configured_sub">%1$d saved apps are not currently visible</string>
+    <string name="settings_unavailable_configured_loading">Loading app list…</string>
+    <string name="settings_unavailable_configured_body">These package IDs are still saved in the config, but are not installed or visible in the current app list. Remove stale entries you no longer need.</string>
+    <string name="settings_unavailable_configured_remove">Remove</string>
+    <string name="settings_unavailable_configured_remove_all">Remove all</string>
+    <string name="settings_unavailable_configured_removed">Unavailable configured apps removed.</string>
+    <string name="settings_unavailable_configured_failed">Failed to remove unavailable apps.</string>
+    <string name="settings_role_hidden">Hidden</string>
+    <string name="settings_auto_hide_saved">App hiding settings saved.</string>
+    <string name="settings_security">Security</string>
+    <string name="settings_superkey_title">APatch/FolkPatch SuperKey</string>
+    <string name="settings_superkey_saved">Saved for boot-time KPM activation.</string>
+    <string name="settings_superkey_not_saved">Not saved; APatch/FolkPatch KPM may need in-app activation after boot if trusted su is unavailable.</string>
+    <string name="settings_superkey_placeholder">SuperKey</string>
+    <string name="settings_superkey_store">Store SuperKey</string>
+    <string name="settings_superkey_clear">Clear</string>
+    <string name="settings_superkey_stored">SuperKey stored.</string>
+    <string name="settings_superkey_cleared">SuperKey cleared.</string>
+    <string name="settings_superkey_failed">SuperKey update failed.</string>
+    <string name="config_initializing">Checking configuration and previous operations…</string>
+    <string name="config_paused">The outcome of a configuration operation is still unknown. New changes are paused. Check again to continue.</string>
+    <string name="config_unavailable">Configuration is unavailable. Check root access and try again.</string>
+    <string name="config_invalid">The saved configuration cannot be read. Configuration changes are paused.</string>
+    <string name="config_missing">No saved configuration is available. Startup preparation may still be needed.</string>
+    <string name="config_ui_conflict">This operation overlaps unsaved edits in an app editor. Your edits are retained. Save or discard them before retrying.</string>
+    <string name="config_secret_failed">The superkey operation failed. The configuration may already be saved. Repeat the key action in settings.</string>
+    <string name="config_apply_failed">Configuration saved, but applying it did not finish successfully. You can apply it again.</string>
+    <string name="config_write_failed">The requested configuration change failed. The last confirmed values are shown.</string>
+    <string name="config_recheck">Check again</string>
+    <string name="config_apply_again">Apply again</string>
+    <string name="config_discard_draft">Discard edits</string>
+    <string name="config_cleanup_failed">Cleanup did not finish successfully. Repeat the cleanup action after checking its prerequisites.</string>
+    <string name="config_applying">Saving and applying configuration…</string>
+    <string name="config_rechecking">Checking the outcome of the previous operation…</string>
+    <string name="config_capture_logging">Debug logging remains active while a capture is running.</string>
+    <string name="config_changes_unavailable">Configuration changes are unavailable</string>
+    <string name="config_close">Close</string>
+    <string name="reset_blocker_builtin">Built-in companion module is still installed</string>
+    <string name="dashboard_issue_redundant_kmod_builtin">VPN Hide is built into the running kernel. Remove the unnecessary kmod module and keep the built-in companion module.</string>
+    <string name="dashboard_issue_builtin_companion_missing">VPN Hide is built into this kernel, but its companion module is missing. Install the VPN Hide built-in companion module to configure protection.</string>
+    <string name="debug_export_complete">Report collected successfully.</string>
+    <string name="debug_export_partial">A partial report was collected. You can save or share it.\n%1$s</string>
+    <string name="debug_export_failed">Report collection failed: %1$s</string>
+    <string name="settings_language">Language</string>
+    <string name="language_system">System default</string>
+    <string name="settings_load_failed_title">Could not load settings</string>
+    <string name="settings_load_failed_body">Your saved settings have not been replaced. Retry to load them.</string>
+    <string name="settings_loading">Loading settings…</string>
+</resources>

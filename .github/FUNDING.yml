@@ -1,0 +1,4 @@
+# Renders the "Sponsor" button in the repository header.
+# Crypto addresses live in the README's "Support the project" section.
+custom:
+  - https://boosty.to/okhsunrog/donate
