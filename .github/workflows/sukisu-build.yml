@@ -70,7 +70,9 @@ jobs:
       # One cross-version .kpm serves every supported kernel: the module resolves
       # struct offsets from BTF at load time rather than at build time.
       - name: Build KPM module
-        run: python3 kmod/kpm/build.py --out "$GITHUB_WORKSPACE/out/vpnhide-kpm.zip"
+        run: |
+          mkdir -p out
+          python3 kmod/kpm/build.py --out "$GITHUB_WORKSPACE/out/vpnhide-kpm.zip"
 
       - name: Build Ports module
         run: |
