@@ -117,6 +117,10 @@ git cherry-pick <本仓库的适配提交>
 - 服务端能看见出口 IP、DNS、RTT —— 唯一解法是在 Clash/v2rayNG 里做分流，把目标 App 排除出隧道
 - 检测不到 root、Zygisk provider、bootloader 状态
 
+## 签名
+
+本仓库提交了 `lsposed/release.jks`，所有 release 都用同一张证书签名，保证可以直接覆盖升级。这是自签名测试密钥，没有保护价值。
+
 ## 许可
 
 MIT，与上游一致。原始作者 okhsunrog；本 fork 只加 KSU/SukiSU 适配，不改变隐藏逻辑。

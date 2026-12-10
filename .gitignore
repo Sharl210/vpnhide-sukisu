@@ -12,9 +12,14 @@ lsposed/.idea/
 lsposed/*.iml
 lsposed/local.properties
 lsposed/captures/
+# Fork: the release key is committed so every release carries one certificate
+# (a per-build key would force users to uninstall to upgrade). The upstream
+# ignore rules stay for any other keystore material.
 lsposed/*.jks
 lsposed/*.keystore
+!lsposed/release.jks
 lsposed/keystore.properties
+!lsposed/keystore.properties
 lsposed/app/src/main/jniLibs/
 lsposed/native/target/
 

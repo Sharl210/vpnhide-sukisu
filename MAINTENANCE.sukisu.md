@@ -130,6 +130,25 @@ cargo test  -p vpnhide_activator
 
 改动量保持在一个文件内，就是为了让 cherry-pick 冲突面尽可能小。**不要**顺手改协议层或内核态代码——那些属于上游的演进方向，改了以后每次同步都要重新解冲突。
 
+## 签名密钥
+
+`lsposed/release.jks` 与 `lsposed/keystore.properties` **提交在本仓库里**，口令明文写在 properties 中。
+
+理由只有一个：**签名必须跨版本一致**。每次构建生成新密钥的话，Android 会拒绝原地升级，用户必须卸载重装，模块状态和目标列表全部丢失。
+
+这是个自签名的测试密钥，除本 App 自己的身份外没有任何价值，所以不拆成 secret + 本地文件两套，也不用 `.gitignore` 挡住。上游把这两个文件排除，是因为上游有自己的正式发布密钥；本 fork 不需要延续那个做法。
+
+指纹（换密钥后必须更新这里）：
+
+```
+SHA256 E0:22:45:AB:24:CA:C3:1D:8C:E6:E8:D2:BB:1A:5B:83:14:8E:A5:ED:E9:DE:C6:BC:76:D7:B0:1A:D2:DC:40:6B
+```
+
+`.gitignore` 里加了 `!lsposed/release.jks` 和 `!lsposed/keystore.properties` 两条例外，其余 keystore 材料仍按上游规则忽略。
+
+换密钥的代价：所有已安装用户必须卸载重装一次。除非密钥丢失，否则不要换。
+
+
 ## 构建
 
 本地（需要 x86_64 宿主的 NDK，手机上跑不了，因为 NDK 的 clang 是 x86_64 二进制）：
