@@ -15,6 +15,7 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Properties;
 
 class CoreDescriptorSigner {
     private static final byte[] DOMAIN =
@@ -71,6 +72,21 @@ class CoreDescriptorSigner {
                 throw new IllegalArgumentException();
             String secret = System.getenv("KEYSTORE_PASSWORD");
             String alias = System.getenv("KEY_ALIAS");
+            if (secret == null || secret.isEmpty() || alias == null || alias.isEmpty()) {
+                Path propertiesPath = Path.of(args[1]).toAbsolutePath().resolveSibling("keystore.properties");
+                if (Files.isRegularFile(propertiesPath)) {
+                    Properties properties = new Properties();
+                    try (var reader = Files.newBufferedReader(propertiesPath, StandardCharsets.UTF_8)) {
+                        properties.load(reader);
+                    }
+                    if (secret == null || secret.isEmpty()) {
+                        secret = properties.getProperty("password");
+                    }
+                    if (alias == null || alias.isEmpty()) {
+                        alias = properties.getProperty("keyAlias");
+                    }
+                }
+            }
             if (secret == null || secret.isEmpty() || alias == null || alias.isEmpty())
                 throw new IllegalArgumentException();
             char[] password = secret.toCharArray();

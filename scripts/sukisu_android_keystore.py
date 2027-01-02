@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 
@@ -25,5 +24,3 @@ def use_committed_keystore(app: Path) -> None:
             values[key.strip()] = value.strip()
     if not values.get("keyAlias") or not values.get("password"):
         raise ValueError("committed signing identity is incomplete")
-    os.environ["KEY_ALIAS"] = values["keyAlias"]
-    os.environ["KEYSTORE_PASSWORD"] = values["password"]
