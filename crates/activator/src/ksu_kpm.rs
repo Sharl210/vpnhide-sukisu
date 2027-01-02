@@ -262,5 +262,4 @@ mod tests {
         assert_eq!(error_code(-95), Some(95));
         assert_eq!(error_code(0), None);
     }
-
 }

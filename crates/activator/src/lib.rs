@@ -97,8 +97,8 @@ unsafe extern "C" {
 
 mod kernel_control;
 mod kpm;
-mod ksu_kpm;
 pub mod kpm_inventory;
+mod ksu_kpm;
 mod load_kmod;
 pub(crate) use load_kmod::CHILD_COMMAND_TIMEOUT;
 pub use process::{
@@ -111,12 +111,12 @@ mod process;
 pub mod sys;
 
 use kpm::*;
-use ksu_kpm as ksu_kpm_transport;
 pub use kpm::{
     CoreKpm, KpmConfigError, KpmInfo, KpmLiveCheck, KpmLoadFailure, KpmObserved,
     KpmRuntimeObservation, KpmRuntimeProbe, MIN_KPM_VERSION, kpm_version_compatible,
     set_session_superkey,
 };
+use ksu_kpm as ksu_kpm_transport;
 pub use model::*;
 pub use ownership::{
     config_owned_by_core, core_marker_path, native_owned_by_core, zygisk_owned_by_core,
