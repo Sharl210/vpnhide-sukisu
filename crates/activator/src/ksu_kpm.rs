@@ -126,7 +126,7 @@ fn ctext(bytes: &[u8]) -> Result<&[u8]> {
 pub(crate) fn list(fd: &Arc<OwnedFd>) -> Result<String> {
     let fd = fd.as_raw_fd();
     let mut buffer = [0u8; 4096];
-    match call(
+    let result = match call(
         fd,
         KSU_KPM_LIST,
         buffer.as_mut_ptr() as u64,
