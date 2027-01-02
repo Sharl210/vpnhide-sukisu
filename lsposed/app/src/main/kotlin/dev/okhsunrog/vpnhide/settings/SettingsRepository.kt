@@ -2,6 +2,7 @@ package dev.okhsunrog.vpnhide.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -21,8 +22,8 @@ import kotlinx.coroutines.flow.map
  * Single DataStore for all UI/appearance preferences.
  *
  * Lives separately from the canonical config's `debugSwitch` (a stealth-sensitive
- * runtime flag owned by the config coordinator and read off the cold-start
- * critical path): these are purely cosmetic and safe to observe reactively.
+ * runtime flag owned by the config coordinator). These local preferences are
+ * available before Core is installed or reachable.
  */
 private val Context.uiSettingsStore: DataStore<Preferences> by preferencesDataStore(name = "ui_settings")
 
@@ -30,6 +31,26 @@ class SettingsRepository(
     private val context: Context,
 ) {
     companion object {
+        internal fun installMethod(prefs: Preferences): CoreInstallMethod =
+            if (prefs[Keys.CORE_INSTALL_METHOD] == CoreInstallMethod.DIRECT_ROOT.name) {
+                CoreInstallMethod.DIRECT_ROOT
+            } else {
+                CoreInstallMethod.ROOT_MANAGER
+            }
+
+        // Consent, developer switches and one-time prompts live in the same store.
+        internal fun resetAppearance(prefs: MutablePreferences) {
+            prefs.remove(Keys.DYNAMIC_COLOR)
+            prefs.remove(Keys.AMOLED)
+            prefs.remove(Keys.CONTRAST)
+            prefs.remove(Keys.SEED)
+            prefs.remove(Keys.CORNER_STYLE)
+            prefs.remove(Keys.THEME_MODE)
+            prefs.remove(Keys.ANIMATIONS)
+            prefs.remove(Keys.HAPTICS)
+            prefs.remove(Keys.FULL_PROTECTION_ROLE_LABELS)
+        }
+
         @Volatile private var processInstance: SettingsRepository? = null
 
         fun forProcess(context: Context): SettingsRepository =
@@ -53,6 +74,7 @@ class SettingsRepository(
         val HAPTICS = booleanPreferencesKey("haptics_enabled")
         val FULL_PROTECTION_ROLE_LABELS = booleanPreferencesKey("full_protection_role_labels")
         val BACKGROUND_UPDATE_CHECKS = booleanPreferencesKey("background_update_checks")
+        val CORE_INSTALL_METHOD = stringPreferencesKey("core_install_method")
         val AGENT_CONTROL = booleanPreferencesKey("agent_control_enabled")
         val SETTINGS_HINT_SEEN = booleanPreferencesKey("settings_hint_seen")
 
@@ -89,6 +111,7 @@ class SettingsRepository(
                 backgroundUpdateChecksConfigured = Keys.BACKGROUND_UPDATE_CHECKS in p,
                 backgroundUpdateChecksEnabled =
                     p[Keys.BACKGROUND_UPDATE_CHECKS] ?: defaults.backgroundUpdateChecksEnabled,
+                coreInstallMethod = installMethod(p),
                 agentControlEnabled = p[Keys.AGENT_CONTROL] ?: defaults.agentControlEnabled,
                 settingsHintSeen = p[Keys.SETTINGS_HINT_SEEN] ?: defaults.settingsHintSeen,
                 suppressChangelog =
@@ -103,6 +126,8 @@ class SettingsRepository(
                     p[Keys.LEGACY_IMPORT_DISMISSED] ?: defaults.legacyImportDismissed,
             )
         }
+
+    suspend fun resetAppearance() = edit(Companion::resetAppearance)
 
     suspend fun setDynamicColor(value: Boolean) = edit { it[Keys.DYNAMIC_COLOR] = value }
 
@@ -124,6 +149,8 @@ class SettingsRepository(
 
     suspend fun setBackgroundUpdateChecksEnabled(value: Boolean) = edit { it[Keys.BACKGROUND_UPDATE_CHECKS] = value }
 
+    suspend fun setCoreInstallMethod(value: CoreInstallMethod) = edit { it[Keys.CORE_INSTALL_METHOD] = value.name }
+
     suspend fun setAgentControlEnabled(value: Boolean) = edit { it[Keys.AGENT_CONTROL] = value }
 
     suspend fun setSettingsHintSeen(value: Boolean) = edit { it[Keys.SETTINGS_HINT_SEEN] = value }
@@ -144,7 +171,7 @@ class SettingsRepository(
 
     suspend fun setLastNotifiedUpdateVersion(value: String) = edit { it[Keys.LAST_NOTIFIED_UPDATE_VERSION] = value }
 
-    private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+    private suspend fun edit(block: (MutablePreferences) -> Unit) {
         context.uiSettingsStore.edit(block)
     }
 }

@@ -1,82 +1,64 @@
 # Install the KPM backend
 
-KPM is a kernel-level native backend for the kernels the loadable `.ko` **can't**
-serve — old or non-GKI kernels (e.g. 4.9, 4.14), vendor kernels with no source,
-or kernels that reject unsigned modules. It hides at the kernel level just like
-the `.ko`, without injecting libc hooks into the target process. This does not
-guarantee invisibility to all anti-tamper or root checks. It's a **single universal
-module** — there's no GKI variant to match. See
-[Which native backend to use](choosing-native.md) first.
+KPM is a kernel backend bundled inside the full Core ZIP. It requires a separate
+KernelPatch runtime. Install [the paired APK and Core](first-install.md).
 
 ## It needs a KernelPatch runtime
 
-KPM uses inline kernel hooks, which require the KernelPatch runtime to be present
-in your kernel. Pick the path that matches your root:
-
-- **APatch / FolkPatch** — KernelPatch is already built in. Just install the
-  module ZIP and save your **SuperKey** (below).
-- **Magisk / KernelSU / KernelSU-Next** — use **KPatch-Next-Module** and its
-  instructions to patch the kernel, or integrate KPatch-Next into a self-built
-  kernel. Installing VPN Hide alone does not provide this runtime.
-
-If the runtime isn't present, the Dashboard says *"the kernel is not patched with
-a KernelPatch runtime."*
+Core must confirm an applicable runtime and authenticate it. A root-manager name
+or a directory alone does not establish readiness. Core does not include or flash
+a KernelPatch engine. Runtime provisioning is a separate installation operation.
 
 ## Steps
 
-1. Make sure a KernelPatch runtime is present (above).
-2. Download `vpnhide-kpm.zip` (the Dashboard names it).
-3. Install the **whole ZIP** through your root manager's **Modules** screen, as
-   an APM/Magisk-compatible module. Do **not** extract or load the inner
-   `vpnhide.kpm` file by itself — on its own it has no activator, boot scripts,
-   or config delivery, and hiding won't work.
-4. On APatch / FolkPatch, save your **SuperKey** in **Settings → Security** (the
-   same one you set in APatch/FolkPatch).
-5. **Reboot**, then open the **Dashboard** — the Native backend should read
-   **Active**.
+1. Confirm that your kernel and runtime are supported and ready.
+2. Install the full Core ZIP and matching APK.
+3. Supply a SuperKey only if Core requests it and trusted-token access is unavailable.
+4. Reboot when required, unlock and review Core's result.
+
+Core owns KPM loading and configuration. Do not extract/load an inner payload or
+install a separate VPN Hide KPM ZIP alongside Core.
+
+## SuperKey storage
+
+Core checks which KPMs are already running before starting another backend.
+APatch can answer a status request while refusing access to that list.
+This can delay even kmod in Auto mode. If the app reports that the list is
+unavailable, check **Settings → Security → APatch/FolkPatch SuperKey**.
+If access still fails, collect a report without including the key.
+
+If authentication needs your APatch/FolkPatch SuperKey, use **Settings → Security**.
+The saved copy is root-only; clearing it removes that copy. Never include the key
+in a report. See [Security and privacy](security-and-privacy.md#saved-credentials).
 
 ## Supported kernels
 
-KPM validates your kernel family at load time. Supported families are 4.4, 4.9, 4.14,
-4.19, 5.4, 5.10, 5.15, 6.1, 6.6, and 6.12. Other families are refused rather than
-guessed. If the Dashboard shows *"kernel not supported … no validated offset
-table,"* use the [Zygisk backend](zygisk-install.md) instead.
+Support depends on validated kernel layouts and the actual runtime, not only a
+version label. Unknown compatibility remains unverified. Core reports applicability
+for your device and does not assume that all non-GKI kernels work.
 
 ## Why it shows 10 hooks on some kernels
 
-With optional filesystem hiding off, a complete KPM installation reports
-**OK · hooks: 10** on kernels older than 5.3 and **OK · hooks: 11** from 5.3 up.
-The older kernels already require a privilege ordinary apps do not have to bind
-a socket to an interface, so KPM does not install its socket-bind hook there.
-
-The counter counts installed logical hook IDs/groups, not physical interception
-points. If **Hide VPN filesystem paths** is enabled and its group installs after
-a reboot, it adds one: the counts become **11** and **12**, respectively. One
-group can use several interception points. The count also differs from the
-number of Diagnostics checks — see
-[What the self-test checks](what-the-check-proves.md).
+An installed-hook count describes setup, not complete diagnostic coverage.
+Different kernels expose different paths. Missing or unverified required checks
+remain visible even when some hooks are installed.
 
 ## If it's installed but inactive
 
-The Dashboard names the cause:
+If Core detects KPM support but cannot find `kpatch`, check whether the
+KPatch-Next module is installed and enabled in your root manager. Keep it
+when removing the old VPN Hide modules. Core already includes VPN Hide KPM.
+This message alone does not mean you need to patch the kernel again.
 
-- **Awaiting / needs SuperKey** — APatch/FolkPatch couldn't load it with the
-  trusted `su` token. Save your SuperKey in **Settings → Security** and reboot
-  (or tap Refresh). Reinstalling the ZIP does not help.
-- **Needs a runtime** — no KernelPatch runtime in the kernel; install one (above).
-- **Standalone install detected** — the bare `vpnhide.kpm` was loaded but the
-  module ZIP isn't installed. Remove the standalone entry, install the full
-  `vpnhide-kpm.zip` from the Modules screen, and reboot.
-- **Conflict with the kernel module** — the `.ko` and KPM are both installed;
-  they hook the same functions and can hard-freeze the device, so KPM stands
-  down. Uninstall one of them. **Never run both.**
+Check runtime authentication, kernel applicability and Core's pending/error state.
+Repeated installation of the same payload does not fix unsupported offsets.
+See [Installed but not active](module-not-active.md) or
+[collect a report](collect-report.md).
 
-For a load failure, use **Settings → Debugging → Collect debug log** to attach
-the boot-time output to a report — see [Collect a debug report](collect-report.md).
+## Where to download and how to install KPatch-Next-Module
 
-## Runtime installation instructions
-
-Use the [official KPatch-Next-Module instructions](https://github.com/KernelSU-Next/KPatch-Next-Module)
-for its supported root managers, including KernelSU-Next, or the
-[KPatch-Next project](https://github.com/KernelSU-Next/KPatch-Next) for kernel integration.
-VPN Hide's ZIP does not install or patch the KernelPatch runtime for you.
+KPM is included in Core. The KernelPatch environment is separate. Check the
+[external project](https://github.com/KernelSU-Next/KPatch-Next-Module) for
+supported configurations. Reinstalling Core cannot add missing kernel support.
+If compatibility is unclear, [collect a report](collect-report.md) before
+changing your system. Never include a SuperKey in a report.

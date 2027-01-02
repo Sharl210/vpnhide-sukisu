@@ -1,5 +1,6 @@
 package dev.okhsunrog.vpnhide
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -131,7 +133,9 @@ private fun ConfigFailureSnackbar(
     feedback: ConfigFeedbackViewModel,
 ) {
     val notice = configFailureNotice(view)
-    val message = notice?.status?.let { stringResource(configStatusText(it.message)) }
+    val context = LocalContext.current
+    val generic = notice?.status?.let { stringResource(configStatusText(it.message)) }
+    val message = notice?.nativeCapacity?.saveRefusedMessage(context.resources) { appLabel(context, it) } ?: generic
     val action = if (notice?.status?.canApply == true) stringResource(R.string.config_apply_again) else null
     val scope = rememberCoroutineScope()
     LaunchedEffect(notice) {
@@ -139,8 +143,11 @@ private fun ConfigFailureSnackbar(
         feedback.notifiedNotice = notice
         val result = host.showSnackbar(message, actionLabel = action, withDismissAction = true, duration = SnackbarDuration.Long)
         if (result == SnackbarResult.ActionPerformed) {
-            // The provider remains composed while the new operation replaces this notice.
-            scope.launch { CanonicalConfigRepository.reconcile(ports = true) }
+            scope.launch {
+                if (notice.status.canApply && configFailureNotice(CanonicalConfigRepository.state.value) == notice) {
+                    CanonicalConfigRepository.reconcile()
+                }
+            }
         }
     }
 }
@@ -151,19 +158,30 @@ private fun ConfigBlockedDialog(
     onDismiss: () -> Unit,
 ) {
     val status = configStatus(view) ?: return
+    val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.config_changes_unavailable)) },
         text = {
             Column {
                 Text(stringResource(configStatusText(status.message)))
+                view.startupError?.let { Text(it) }
+                view.storageFault?.let { Text(it) }
                 if (view.rechecking || view.mode == ConfigCoordinatorMode.Initializing) {
                     ButtonSpinner(Modifier.padding(top = 12.dp))
                 }
             }
         },
         confirmButton = {
-            if (status.canRecheck) {
+            if (status.canApply) {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (configStatus(CanonicalConfigRepository.state.value)?.canApply == true) CanonicalConfigRepository.reconcile()
+                    }
+                }) {
+                    Text(stringResource(R.string.config_apply_again))
+                }
+            } else if (status.canRecheck) {
                 TextButton(onClick = CanonicalConfigRepository::retry) { Text(stringResource(R.string.config_recheck)) }
             }
         },
@@ -172,6 +190,16 @@ private fun ConfigBlockedDialog(
         },
     )
 }
+
+/** The user-facing name of [packageName], or the package name when it is not visible. */
+private fun appLabel(
+    context: Context,
+    packageName: String,
+): String =
+    runCatching {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+    }.getOrDefault(packageName)
 
 private fun configStatusText(message: ConfigStatusMessage): Int =
     when (message) {

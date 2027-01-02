@@ -34,6 +34,7 @@
  */
 #pragma GCC visibility push(hidden)
 #include <compiler.h>
+#include <asm/current.h>
 #include <common.h> /* kver + VERSION(major,minor,patch) */
 #include <kpmodule.h>
 #include <hook.h>
@@ -126,10 +127,9 @@ static uint32_t last_error;
 /* Exact registrations owned by this KPM. Teardown must unwrap the same
  * compiler clone that install_hook resolved, and only after hook_wrap actually
  * succeeded; resolving names again during exit cannot guarantee either. */
-/* Upper bound on install_hook() calls in one init. The worst case is a 6.1+ GKI
- * tree: 11 enumeration hooks + 2 bind hooks (sock_setsockopt AND the LTO-inlined
- * sk_setsockopt, which 5.10/5.15 don't both need) + the 4-hook optional
- * filesystem group = 17. The group installs last and rolls back atomically if it
+/* Upper bound on install_hook() calls in one init. A 6.12 GKI can use
+ * 13 enumeration hooks + up to 3 bind helpers + 6 optional filesystem hooks
+ * = 22. The group installs last and rolls back atomically if it
  * can't fit, so the cap must clear the full total with headroom — 16 silently
  * dropped filesystem hiding on 6.1/6.6 once devinet_ioctl became the 13th
  * non-fs hook. Each entry is 3 pointers (24 B), so this array is well under the
@@ -161,6 +161,10 @@ static unsigned long long stats_counts[MAX_TARGET_UIDS]
 /* Kernel functions resolved at init via kallsyms. */
 static unsigned long (*_copy_from_user)(void *, const void *, unsigned long);
 static unsigned long (*_copy_to_user)(void *, const void *, unsigned long);
+static long (*_copy_from_user_nofault)(void *, const void *, unsigned long);
+static long (*_copy_to_user_nofault)(void *, const void *, unsigned long);
+static void *(*_memdup_user)(const void *, unsigned long);
+static void (*_kfree)(const void *);
 static uint64_t (*_read_sanitised_ftr_reg)(uint32_t);
 static void (*_skb_trim)(void *, unsigned int);
 static int (*_netdev_get_name)(void *, char *, int);
@@ -509,10 +513,18 @@ static void mark_skb_for_filter(void *raw_fargs, void *skb)
 static void finish_skb_filter(void *raw_fargs, enum vpnhide_hook_id hook_id)
 {
 	hook_fargs0_t *fargs = raw_fargs;
+	void *skb;
+	unsigned int before;
 
 	if (!fargs->local.data0 || (long)fargs->ret < 0)
 		return;
-	_skb_trim((void *)fargs->local.data1, (unsigned int)fargs->local.data2);
+	skb = (void *)fargs->local.data1;
+	before = (unsigned int)fargs->local.data2;
+	/* A stale len offset can read an unchanged zero (e.g. nf_bridge)
+	 * and discard every ordinary record that preceded this one. */
+	if (*(unsigned int *)((char *)skb + off->skb_len) <= before)
+		return;
+	_skb_trim(skb, before);
 	fargs->ret = 0;
 	record_hook_hit(hook_id);
 }
@@ -596,7 +608,7 @@ static int kpm_is_public_host_route6(void *rt, void *dev)
 /*  newly-written region using the shared seq-line compactor.          */
 /* ================================================================== */
 
-static void fib_route_before(hook_fargs2_t *fargs, void *udata)
+static void seq_show_before(hook_fargs2_t *fargs, void *udata)
 {
 	/* Stash seq_file->count at entry so the after-callback only touches this
 	 * call's output, not entries already present in the buffer. */
@@ -630,7 +642,7 @@ static void fib_route_after(hook_fargs2_t *fargs, void *udata)
 }
 
 /* ipv6_route_seq_show — /proc/net/ipv6_route. Same as fib_route but the iface
- * name is the LAST field. Shares fib_route_before (stashes seq->count). */
+ * name is the LAST field. Shares seq_show_before (stashes seq->count). */
 static void ipv6_route_after(hook_fargs2_t *fargs, void *udata)
 {
 	void *seq = (void *)fargs->arg0;
@@ -652,6 +664,41 @@ static void ipv6_route_after(hook_fargs2_t *fargs, void *udata)
 		if (next != old)
 			record_hook_hit(VPNHIDE_HOOK_IPV6_ROUTE_SEQ_SHOW);
 	}
+}
+
+static void proc_iface_after(hook_fargs2_t *fargs, enum vpnhide_hook_id hook,
+			     enum vpnhide_iface_field field)
+{
+	char *seq = (char *)fargs->arg0;
+	unsigned long *count;
+	unsigned long next;
+
+	if (!seq || (int)fargs->ret || !hook_active(hook))
+		return;
+	count = (unsigned long *)(seq + off->seqfile_count);
+	/* A full buffer tells seq_file to retry. Preserve that signal and only
+	 * filter complete output belonging to this show call. */
+	if (*count >= *(unsigned long *)(seq + off->seqfile_size))
+		return;
+	next = vpnhide_compact_seq_lines(*(char **)(seq + off->seqfile_buf),
+					 fargs->local.data0, *count, field,
+					 iface_is_vpn);
+	if (next != *count) {
+		*count = next;
+		record_hook_hit(hook);
+	}
+}
+
+static void proc_dev_after(hook_fargs2_t *fargs, void *udata)
+{
+	proc_iface_after(fargs, VPNHIDE_HOOK_RTNL_FILL_IFINFO,
+			 VPNHIDE_FIELD_BEFORE_COLON);
+}
+
+static void proc_if6_after(hook_fargs2_t *fargs, void *udata)
+{
+	proc_iface_after(fargs, VPNHIDE_HOOK_INET6_FILL_IFADDR,
+			 VPNHIDE_FIELD_LAST);
 }
 
 /* ================================================================== */
@@ -744,20 +791,19 @@ static int socket_bind_uses_index_hook(void)
  * Whether a bind hook is REQUIRED on this kernel — i.e. whether the KPM must
  * cover SO_BINDTODEVICE/SO_BINDTOIFINDEX itself, or the native gate already does.
  *
- * Below 5.3 the first such bind already requires CAP_NET_RAW, so the kernel's
- * own gate closes the vector and the KPM intentionally installs no bind hook
- * (hooking the setsockopt wrapper there would be a TOCTOU on the raw user
- * pointer, and there is no post-copy *_locked helper to hook instead). On those
- * kernels the hook is NOT expected: not installing it is complete, not partial.
- *
- * From 5.3 up the post-copy helper exists (or is backported) and the CAP_NET_RAW
- * gate is NOT a reliable substitute — a LineageOS 5.4 build let an app bind tun0
- * with the gate compiled in — so the hook is required and its absence is a real
- * gap worth reporting.
+ * 5.3 is the KPM support threshold. Older supported kernels rely on the
+ * kernel's own CAP_NET_RAW check. Upstream relaxed the first bind in 5.7,
+ * but some 5.4 trees already allow it. Keep reporting the actual installed
+ * mask even when the self-test confirms denial for its unprivileged process.
  */
 static int socket_bind_hook_required(void)
 {
 	return (unsigned int)kver >= VPNHIDE_KVER(5, 3, 0);
+}
+
+static int error_pointer(const void *pointer)
+{
+	return (unsigned long)pointer >= (unsigned long)-4095;
 }
 
 static int copy_sockopt_bytes(hook_fargs8_t *fargs, void *dst, unsigned int len)
@@ -776,6 +822,19 @@ static int copy_sockopt_bytes(hook_fargs8_t *fargs, void *dst, unsigned int len)
 	if (sockopt_uses_sockptr() && fargs->arg4) {
 		for (i = 0; i < len; i++)
 			out[i] = src[i];
+		return 0;
+	}
+	/* A valid socket option can require a page fault. Read the bounded
+	 * name or index once in the calling task before the socket is locked.
+	 * Keep only the bytes in the per-call snapshot. */
+	if (_memdup_user && _kfree) {
+		unsigned char *copy = _memdup_user(src, len);
+
+		if (!copy || error_pointer(copy))
+			return -1;
+		for (i = 0; i < len; i++)
+			out[i] = copy[i];
+		_kfree(copy);
 		return 0;
 	}
 	if (!_copy_from_user || _copy_from_user(dst, src, len) != 0)
@@ -951,8 +1010,9 @@ static void dev_ioctl_after(hook_fargs5_t *fargs, void *udata)
 
 #define VPNHIDE_SIOCGIFCONF 0x8912
 #define VPNHIDE_IFREQ_SZ 40 /* sizeof(struct ifreq) on arm64 */
+#include "ifconf_count.h"
 
-static int filter_ifconf(void *uifc)
+static int filter_ifconf(void *uifc, void *file)
 {
 	char e[VPNHIDE_IFREQ_SZ];
 	char zero[VPNHIDE_IFREQ_SZ] = { 0 };
@@ -964,17 +1024,24 @@ static int filter_ifconf(void *uifc)
 
 	if (!uifc || !_copy_from_user || !_copy_to_user)
 		return 0;
-	/* Read the UAPI pointer as two fixed-width words. The 5.10/5.15 KPM QEMU
-	 * targets preserved only its low word when it was copied directly into a
-	 * pointer-typed local; reconstructing both halves keeps the arm64 address. */
+	/* Read the UAPI pointer as two fixed-width words. Full LTO on 5.10
+	 * and 5.15 reduced a local user-copy helper to a four-byte operation.
+	 * Keep the two-word read for other kernels using generic wrappers. */
 	rc_len = _copy_from_user(&len, uifc, sizeof(len));
 	rc_lo = _copy_from_user(&req_lo, (char *)uifc + 8, sizeof(req_lo));
 	rc_hi = _copy_from_user(&req_hi, (char *)uifc + 12, sizeof(req_hi));
 	req = (char *)(unsigned long)(((uint64_t)req_hi << 32) | req_lo);
 	if (rc_len || rc_lo || rc_hi)
 		return 0;
-	if (!req || len <= 0)
+	if (len <= 0)
 		return 0;
+	if (!req) {
+		int projected;
+		if (!ifconf_project_length(file, len, &projected) ||
+		    _copy_to_user(uifc, &projected, sizeof(projected)))
+			return 0;
+		return 1;
+	}
 
 	n = len / VPNHIDE_IFREQ_SZ;
 	for (i = 0; i < n; i++) {
@@ -1016,9 +1083,11 @@ static void sock_ioctl_before(hook_fargs3_t *fargs, void *udata)
 	unsigned long cmd = (unsigned long)fargs->arg1;
 
 	fargs->local.data0 = 0;
+	fargs->local.data1 = 0;
 	if (cmd != VPNHIDE_SIOCGIFCONF || !hook_active(VPNHIDE_HOOK_SOCK_IOCTL))
 		return;
 	fargs->local.data0 = fargs->arg2;
+	fargs->local.data1 = fargs->arg0;
 }
 
 static void sock_ioctl_after(hook_fargs3_t *fargs, void *udata)
@@ -1027,7 +1096,7 @@ static void sock_ioctl_after(hook_fargs3_t *fargs, void *udata)
 
 	if ((long)fargs->ret != 0 || !argp)
 		return;
-	if (filter_ifconf(argp))
+	if (filter_ifconf(argp, (void *)fargs->local.data1))
 		record_hook_hit(VPNHIDE_HOOK_SOCK_IOCTL);
 }
 
@@ -1151,9 +1220,12 @@ static void fib_dump_before(hook_fargs12_t *fargs, void *udata)
 	void *fi, *dev;
 
 	reset_skb_filter(fargs);
-	if (!hook_active(VPNHIDE_HOOK_FIB_DUMP_INFO) || !skb || !p)
+	if (!hook_active(VPNHIDE_HOOK_FIB_DUMP_INFO) || !skb ||
+	    !ptr_is_kernel(p))
 		return;
 	fi = off->fib_dump_fi_via_fri ? *(void **)p : p; /* fib_rt_info.fi @0 */
+	if (!ptr_is_kernel(fi))
+		return;
 	dev = dev_from_fib_info(fi);
 	if (!dev)
 		return;
@@ -1414,11 +1486,6 @@ static int sysfs_iface_listing(const char *path)
 	return string_equals(last, "net");
 }
 
-static int error_pointer(const void *pointer)
-{
-	return (unsigned long)pointer >= (unsigned long)-4095;
-}
-
 static const char *resolved_dentry_path(const void *path, char *buf, int buflen)
 {
 	void *dentry;
@@ -1478,18 +1545,26 @@ static int filesystem_filter_active(void)
 	       hook_active(VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS);
 }
 
-static void filename_lookup_after(hook_fargs5_t *fargs, void *udata)
+static void filter_resolved_lookup(void *path, uint64_t *result)
 {
-	void *path = (void *)fargs->arg3;
-
-	if ((long)fargs->ret != 0 || !filesystem_filter_active() ||
+	if (*result != 0 || !filesystem_filter_active() ||
 	    !hidden_iface_path(path))
 		return;
 	_path_put(path);
 	*(uint64_t *)path = 0;
 	*(uint64_t *)((char *)path + vfs_off->path_dentry) = 0;
-	fargs->ret = VPNHIDE_ENOENT;
+	*result = VPNHIDE_ENOENT;
 	record_hook_hit(VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS);
+}
+
+static void filename_lookup_after(hook_fargs5_t *fargs, void *udata)
+{
+	filter_resolved_lookup((void *)fargs->arg3, &fargs->ret);
+}
+
+static void user_path_at_after(hook_fargs4_t *fargs, void *udata)
+{
+	filter_resolved_lookup((void *)fargs->arg3, &fargs->ret);
 }
 
 static void do_filp_open_after(hook_fargs3_t *fargs, void *udata)
@@ -1621,6 +1696,8 @@ static void iterate_dir_after(hook_fargs2_t *fargs, void *udata)
  *
  *   fib_route_seq_show     /proc/net/route        ✓ (seq compactor)
  *   ipv6_route_seq_show    /proc/net/ipv6_route   ✓ (seq compactor)
+ *   dev_seq_show           /proc/net/dev          ✓ (seq compactor)
+ *   if6_seq_show           /proc/net/if_inet6      ✓ (seq compactor)
  *   rtnl_fill_ifinfo       RTM_GETLINK            ✓ (skb.len)
  *   inet_fill_ifaddr       RTM_GETADDR v4         ✓ (in_ifaddr.ifa_dev->dev)
  *   inet6_fill_ifaddr      RTM_GETADDR v6         ✓ (inet6_ifaddr.idev->dev)
@@ -1750,14 +1827,42 @@ static int raw_usercopy_is_safe(void)
 	return ((mmfr1 >> VPNHIDE_ID_AA64MMFR1_PAN_SHIFT) & 0xfu) != 0;
 }
 
+/* The nofault API returns a signed errno. Callers here consume only
+ * zero (complete copy) or nonzero (discard the incomplete result). */
+static unsigned long read_nofault(void *dst, const void *src, unsigned long len)
+{
+	return _copy_from_user_nofault(dst, src, len) ? len : 0;
+}
+
+static unsigned long write_nofault(void *dst, const void *src,
+				   unsigned long len)
+{
+	return _copy_to_user_nofault(dst, src, len) ? len : 0;
+}
+
 static int resolve_symbols(void)
 {
-	/* Prefer the generic wrappers: they perform the software-PAN TTBR0 switch
-	 * where required. Some builds inline every wrapper and expose only the raw
-	 * architecture routines, so accept those only where raw_usercopy_is_safe()
-	 * can prove they do not bypass software PAN. */
-	_copy_from_user = (void *)kallsyms_lookup_name("_copy_from_user");
-	_copy_to_user = (void *)kallsyms_lookup_name("_copy_to_user");
+	/* GKI 5.10/5.15 inlines both wrappers. Local _copy_*_user symbols
+	 * left by full LTO can be specialized to fixed lengths (4 and 8 on
+	 * android13). A short bind to lo still works, while the ordinary TUN
+	 * name is truncated. Use the kernel's variable-length uaccess API. */
+	if (VPNHIDE_KVER_FAMILY(kver, 5, 10) ||
+	    VPNHIDE_KVER_FAMILY(kver, 5, 15)) {
+		_memdup_user = (void *)kallsyms_lookup_name("memdup_user");
+		_kfree = (void *)kallsyms_lookup_name("kfree");
+		_copy_from_user_nofault =
+			(void *)kallsyms_lookup_name("copy_from_user_nofault");
+		_copy_to_user_nofault =
+			(void *)kallsyms_lookup_name("copy_to_user_nofault");
+		_copy_from_user = _copy_from_user_nofault ? read_nofault : 0;
+		_copy_to_user = _copy_to_user_nofault ? write_nofault : 0;
+	} else {
+		_copy_from_user =
+			(void *)kallsyms_lookup_name("_copy_from_user");
+		_copy_to_user = (void *)kallsyms_lookup_name("_copy_to_user");
+	}
+	/* Resolve a missing helper only where the architecture routines
+	 * can safely perform the copy. Never retry a failed user access. */
 	if (!_copy_from_user || !_copy_to_user) {
 		_read_sanitised_ftr_reg =
 			(void *)kallsyms_lookup_name("read_sanitised_ftr_reg");
@@ -1873,7 +1978,8 @@ static int install_hook(const char *name, int argno, void *before, void *after,
 		registration->function = (void *)fn;
 		registration->before = before;
 		registration->after = after;
-		installed_hooks |= vpnhide_hook_bit(hook_id);
+		if (hook_id != VPNHIDE_HOOK_COUNT)
+			installed_hooks |= vpnhide_hook_bit(hook_id);
 		return 1;
 	}
 	return 0;
@@ -1893,6 +1999,26 @@ static void rollback_hook_registrations(unsigned int keep)
 /* Shared with the host regression harness. */
 #include "socket_bind_index.h"
 
+static int install_directory_hook(const char *name)
+{
+	return install_hook(name, 2, (void *)iterate_dir_before,
+			    (void *)iterate_dir_after,
+			    VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS);
+}
+
+/* Android 16 LTO can inline filename_lookup in user_path_at and iterate_dir
+ * in getdents64. As in kmod, cover the former's caller and the directory
+ * operations themselves. Never wrap the same directory context twice. */
+static int install_filesystem_entrypoints(void)
+{
+	if ((unsigned int)kver < VPNHIDE_KVER(6, 12, 0))
+		return install_directory_hook("iterate_dir");
+	return install_hook("user_path_at", 4, 0, (void *)user_path_at_after,
+			    VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS) &&
+	       install_directory_hook("kernfs_fop_readdir") &&
+	       install_directory_hook("proc_sys_readdir");
+}
+
 static int install_filesystem_hooks(void)
 {
 	unsigned int registration_start = nr_hook_registrations;
@@ -1908,9 +2034,7 @@ static int install_filesystem_hooks(void)
 	    !install_hook("vfs_getattr", getattr_argno, 0,
 			  (void *)vfs_getattr_after,
 			  VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS) ||
-	    !install_hook("iterate_dir", 2, (void *)iterate_dir_before,
-			  (void *)iterate_dir_after,
-			  VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS)) {
+	    !install_filesystem_entrypoints()) {
 		rollback_hook_registrations(registration_start);
 		installed_hooks &=
 			~vpnhide_hook_bit(VPNHIDE_HOOK_FILESYSTEM_IFACE_PATHS);
@@ -1946,17 +2070,24 @@ static long vpnhide_kpm_init(const char *args, const char *event,
 
 	/* `kver` is KernelPatch's running-kernel version (common.h), encoded
 	 * the same way as VPNHIDE_KVER. NULL table = unsupported → bail. */
-	off = vpnhide_select_offsets((unsigned int)kver);
-	vfs_off = vpnhide_select_vfs_offsets((unsigned int)kver);
-	if (!off || !vfs_off) {
+	off = vpnhide_select_offsets((unsigned int)kver, kallsyms_lookup_name);
+	if (!off) {
 		logki(MODNAME
-		      ": unsupported kernel version — refusing to install\n");
+		      ": unsupported kernel layout — refusing to install\n");
 		return -1; /* never guess offsets */
 	}
+	if (off == &vpnhide_off_4_14_mtk)
+		logki(MODNAME ": 4.14 MTK batch RX and CFI layout detected\n");
+	else if (off == &vpnhide_off_4_19_backport)
+		logki(MODNAME ": 4.19 networking backport detected\n");
+	else if (off == &vpnhide_off_5_4_ux)
+		logki(MODNAME ": 5.4 extended work_struct detected\n");
+	vfs_off = vpnhide_select_vfs_offsets((unsigned int)kver);
 	if (resolve_symbols() != 0) {
 		logki(MODNAME ": symbol resolution failed\n");
 		return -1;
 	}
+	resolve_ifconf_count_symbols();
 
 	/* Production passes the same boot-only switch as the .ko module parameter.
 	 * The headless QEMU harness may instead supply its initial control-v2
@@ -1989,12 +2120,27 @@ static long vpnhide_kpm_init(const char *args, const char *event,
 	 * records each successful registration in installed_hooks.
 	 */
 	if (off->seqfile_count) {
-		install_hook("fib_route_seq_show", 2, (void *)fib_route_before,
+		install_hook("fib_route_seq_show", 2, (void *)seq_show_before,
 			     (void *)fib_route_after,
 			     VPNHIDE_HOOK_FIB_ROUTE_SEQ_SHOW);
-		install_hook("ipv6_route_seq_show", 2, (void *)fib_route_before,
+		install_hook("ipv6_route_seq_show", 2, (void *)seq_show_before,
 			     (void *)ipv6_route_after,
 			     VPNHIDE_HOOK_IPV6_ROUTE_SEQ_SHOW);
+	}
+	if (off->seqfile_size && off->seqfile_count) {
+		/* Proc probes reuse the selection masks without advertising that
+		 * the corresponding netlink hooks are installed. */
+		int dev = install_hook("dev_seq_show", 2,
+				       (void *)seq_show_before,
+				       (void *)proc_dev_after,
+				       VPNHIDE_HOOK_COUNT);
+		int if6 = install_hook("if6_seq_show", 2,
+				       (void *)seq_show_before,
+				       (void *)proc_if6_after,
+				       VPNHIDE_HOOK_COUNT);
+
+		logki(MODNAME ": proc interface hooks dev=%d if_inet6=%d\n",
+		      dev, if6);
 	}
 	install_hook("dev_ioctl", 5, 0, (void *)dev_ioctl_after,
 		     VPNHIDE_HOOK_DEV_IOCTL);
@@ -2108,8 +2254,10 @@ static long vpnhide_kpm_ctl0(const char *args, char *__user out_msg, int outlen)
 
 	if (!args)
 		return -1;
-	while (args[n_args])
+	while (n_args < 1024 && args[n_args])
 		n_args++;
+	if (n_args == 1024)
+		return -1;
 	kind = vpnhide_peek_kind(args, n_args);
 
 	if (kind == VPNHIDE_KIND_CONFIG) {

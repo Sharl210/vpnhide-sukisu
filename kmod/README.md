@@ -2,7 +2,7 @@
 
 Kernel-probe module that hides VPN interfaces from selected apps. Part of [vpnhide](../README.md).
 
-> **Just using the app?** The Dashboard names the exact zip for your kernel and walks you through installing it — see **[Install the kernel module](../docs/help/en/kmod-install.md)** (or the in-app **Help & guide**). This README is for building and understanding the module.
+> **Using VPN Hide?** Install the matching APK and unified Core ZIP from [the main guide](../README.en.md#install). This directory builds an internal kernel payload input; users do not install a separate kmod ZIP.
 
 The module does not modify the target app's process: there are no userspace
 function patches, injected framework classes, or module-owned anonymous memory
@@ -17,28 +17,30 @@ regions. Detection paths outside the hooks listed below remain out of scope.
 | `rtnl_fill_ifinfo` | Trims VPN entries from RTM_NEWLINK netlink dumps via `skb_trim` and returns 0 | `getifaddrs()` (which uses netlink internally), any netlink-based interface enumeration |
 | `inet6_fill_ifaddr` | Trims VPN entries from RTM_GETADDR IPv6 responses via `skb_trim` | IPv6 address enumeration over netlink |
 | `inet_fill_ifaddr` | Trims VPN entries from RTM_GETADDR IPv4 responses via `skb_trim` | IPv4 address enumeration over netlink |
+| `dev_seq_show` | Removes VPN interface rows and preserves the statistics header | `/proc/net/dev` reads |
+| `if6_seq_show` | Removes IPv6 address rows for VPN interfaces | `/proc/net/if_inet6` reads |
 | `fib_route_seq_show` | Forward-scans for VPN lines and compacts them out with `memmove` | `/proc/net/route` reads |
 | `ipv6_route_seq_show` | Forward-scans for VPN lines and compacts them out with `memmove` | `/proc/net/ipv6_route` reads |
 | `fib_dump_info` | Trims IPv4 VPN route entries and public physical-interface host-route hints from netlink route dumps via `skb_trim` | RTM_GETROUTE route table dumps |
 | `rt6_fill_node` | Trims IPv6 VPN route entries from netlink route dump replies via `skb_trim` | IPv6 RTM_GETROUTE dumps |
 | `fib_nl_fill_rule` | Trims target-UID policy rules and VPN interface rules from netlink rule dumps via `skb_trim` | RTM_GETRULE policy routing dumps |
 | `sock_setsockopt` / `sk_setsockopt` entry redirect | Returns `-ENODEV` for hidden VPN names and indices before socket state changes | Raw `SO_BINDTODEVICE` / `SO_BINDTOIFINDEX` calls |
-| `filename_lookup`, `do_filp_open`, `vfs_getattr`, `iterate_dir` entry redirects (optional) | Makes VPN interface nodes look absent under sysfs and `/proc/sys/net/*/{conf,neigh}` | `stat`/`access`/`readlink`, `open`/`fstat`, and `getdents64` probes |
+| `filename_lookup`, `user_path_at` (6.12+), `do_filp_open`, `vfs_getattr`, `kernfs_fop_readdir`, and `proc_sys_readdir` entry redirects (optional) | Makes VPN interface nodes look absent under sysfs and `/proc/sys/net/*/{conf,neigh}` | `stat`/`access`/`readlink`, `open`/`fstat`, and `getdents64` probes |
 
 All filtering is **per-UID**: only processes whose UID is a `target` in the config written to `/proc/vpnhide_ctl` see the filtered view. Everyone else (system services, VPN client, NFC subsystem) sees the real data.
 
 The VFS row is additionally **reboot-gated and disabled by default**. Enable
 **Settings → Experimental protection → Hide VPN filesystem paths** and reboot.
-When disabled, those four probes are not registered, so the default boot pays
+When disabled, the VFS probes are not registered, so the default boot pays
 no VFS hot-path trampoline cost. The same canonical setting also controls the
 equivalent optional KPM hooks.
 
 ### Optional filesystem hook loader contract
 
 `filesystem_hiding` is a read-only boolean module parameter consumed only by
-`insmod`; it is not a control-v2 field. The shipped activator's `boot-load`
-command reads canonical optional feature `filesystem_iface_paths` and passes
-`filesystem_hiding=1` or `filesystem_hiding=0` accordingly. Omitting the
+`insmod`; it is not a control-v2 field. VPN Hide Core loads the module with
+`finit_module(2)` and reads canonical optional feature `filesystem_iface_paths`
+to pass `filesystem_hiding=1` or `filesystem_hiding=0` accordingly. Omitting the
 parameter has the same disabled behavior as `0`.
 
 When enabled, module init registers `filename_lookup`, `do_filp_open`,
@@ -57,11 +59,11 @@ Kernel kretprobes modify kernel function behavior, not userspace code. The targe
 
 ## GKI compatibility
 
-The exported symbols used by the module are part of the GKI KMI. A build targets
-one GKI generation and its matching headers/CRCs; the C source stays identical
-across generations.
-
-CI builds are provided for all 7 GKI generations: `android12-5.10` through `android16-6.12`.
+CI builds the same C source for seven kernel families from
+`android12-5.10` through `android16-6.12`. The latter has separate
+4 KiB builds for KMI generations 6 and 7. The kernel page size and
+available exports still matter within a family.
+See the [GKI loader tests](../docs/archive/2026-12-28-gki-ddk.md).
 
 For old/non-GKI kernels or devices where the `.ko` cannot load, see the
 [KPM backend](kpm/README.md). It covers the same kernel-level Native role through
@@ -72,37 +74,29 @@ KernelPatch inline hooks and is packaged as `vpnhide-kpm.zip`.
 See [BUILDING.md](BUILDING.md) for the full guide (DDK Docker build, kernel source preparation, toolchain setup, `Module.symvers` generation).
 
 ```bash
-./kmod/build.py --kmi android14-6.1
+uv run kmod/build.py --kmi android14-6.1
 ```
 
-## Install
+## Delivery inside Core
 
-1. `adb push vpnhide-kmod-<kmi>.zip /sdcard/Download/` (download the zip matching your device's GKI generation, e.g. `vpnhide-kmod-android14-6.1.zip`)
-2. KernelSU-Next manager -> Modules -> Install from storage
-3. Reboot
+The `.ko` is included in the unified Core bundle. The kmod build ZIP is an internal
+producer input, not a public installation choice. Core verifies its manifest,
+applicability and ownership before loading the pinned payload with `finit_module`;
+then it projects the canonical package policy into the control-v2 wire.
 
-The loaded `.ko` intentionally remains resident until reboot. Disable, update,
-or remove it through the root module manager and reboot to apply that change;
-ordinary `rmmod` is not supported.
-
-On boot:
-
-- `post-fs-data.sh` execs the Rust activator's bounded `boot-load` phase, which
-  reads the reboot-gated setting, runs `insmod`, and writes load diagnostics.
-- `service.sh` starts the activator's late-start `boot-service` phase in the
-  background and immediately returns to the root manager. The activator reads
-  `/data/system/vpnhide_config.json`, enumerates Android users, resolves package
-  names for each user separately, and emits a `vpnhide 2 config` snapshot
-  ([protocol](../docs/protocol.md)) to `/proc/vpnhide_ctl`.
+Bundled KPM/Zygisk alternatives are not conflicts. A compatible builtin driver
+has priority; a conflicting live/unknown owner is a different condition and
+cannot be resolved by blindly loading another module. Unknown loads remain held.
+The loaded `.ko` stays resident until reboot; ordinary `rmmod` is unsupported.
+Legacy standalone module inventory remains for migration/recovery only.
 
 ### Target management
 
-**VPN Hide app (recommended):** open the VPN Hide app (the [lsposed](../lsposed/) APK). It lists all installed apps with icons, search, and checkboxes. Saves the canonical JSON config and runs the installed native activator immediately. Works on KernelSU, Magisk, and APatch. Managing targets this way is all a normal setup needs; the shell equivalents are in the collapsible **For developers / advanced usage** section at the end of this file.
+**VPN Hide app (recommended):** open the VPN Hide app (the [lsposed](../lsposed) APK). It lists all installed apps with icons, search, and checkboxes. Saves through VPN Hide Core, which writes the canonical JSON config and delivers it to the selected native backend immediately. Works on KernelSU, Magisk, and APatch. Managing targets this way is all a normal setup needs; the shell equivalents are in the collapsible **For developers / advanced usage** section at the end of this file.
 
-The app first writes `/data/system/vpnhide_config.json`, the persistent
-package-keyed desired state, and then invokes the selected native activator. The
-kmod activator derives `/proc/vpnhide_ctl` from that JSON; LSPosed independently
-reads the canonical JSON from `system_server`.
+Core writes `/data/system/vpnhide_config.json`, the persistent package-keyed
+desired state, and derives the `/proc/vpnhide_ctl` snapshot from it; LSPosed
+independently reads the canonical JSON from `system_server`.
 
 ## Combined use with system_server hooks
 
@@ -110,7 +104,7 @@ Covering both native and Java API detection paths requires two layers, without
 placing vpnhide hooks in the target app's process:
 
 - **vpnhide-kmod** (this module) covers the native side: `ioctl`, `getifaddrs()` (netlink), `/proc/net/route`, `/proc/net/ipv6_route`, netlink address/route/rule dumps, pre-mutation `SO_BINDTODEVICE` / `SO_BINDTOIFINDEX` denial, and optional sysfs/proc-sys interface-path concealment.
-- **[lsposed](../lsposed/)** hooks `writeToParcel()` on `NetworkCapabilities`, `NetworkInfo`, `LinkProperties` inside `system_server` -- stripping VPN data before Binder serialization reaches the app.
+- **[lsposed](../lsposed)** hooks `writeToParcel()` on `NetworkCapabilities`, `NetworkInfo`, `LinkProperties` inside `system_server` -- stripping VPN data before Binder serialization reaches the app.
 
 Together they cover the detection paths documented in
 [`docs/detection-vectors.md`](../docs/detection-vectors.md). That document also
@@ -123,7 +117,7 @@ LSPosed for Java APIs.
 ### Setup
 
 1. Install **vpnhide-kmod** as a KSU module (this module).
-2. Install **[lsposed](../lsposed/)** as an LSPosed/Vector module and add **"System Framework"** to its scope (no other apps in scope).
+2. Install **[lsposed](../lsposed)** as an LSPosed/Vector module and add **"System Framework"** to its scope (no other apps in scope).
 3. Pick target apps in the VPN Hide app -- it manages targets for both the kernel module and the system_server hooks.
 
 ## Architecture notes
@@ -178,15 +172,13 @@ The kretprobe entry handler saves the `seq` pointer and `seq->count` (current bu
 <details>
 <summary><strong>For developers / advanced usage</strong></summary>
 
-You do not need these to use the module — the VPN Hide app writes the canonical
-config and runs the activator for you. They are shell equivalents for
-development and debugging.
+You do not need these to use the module — the VPN Hide app saves the config
+through core, which delivers it for you. They are for development and debugging
+only; there is no activator binary in 2.0, and a hand-written snapshot is
+replaced by core's next delivery.
 
 ```bash
-# Edit /data/system/vpnhide_config.json, then run the module activator.
-adb shell su -c '/data/adb/modules/vpnhide_kmod/activator'
-
-# Or push a control-config snapshot straight to the kernel (docs/protocol.md):
+# Push a control-config snapshot straight to the kernel (docs/protocol.md):
 # header + folded debug flag + grouped target UIDs + mandatory end count
 # (a0003ff = shared kernel hooks plus the optional .ko filesystem hook;
 # control v2 uses bare hex).

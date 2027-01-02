@@ -1,6 +1,8 @@
 package dev.okhsunrog.vpnhide
 
+import dev.okhsunrog.vpnhide.migration.parseImportedCanonicalConfig
 import dev.okhsunrog.vpnhide.picker.TargetsSnapshot
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -178,7 +180,7 @@ class StorageConfigTest {
     }
 
     @Test
-    fun `canonical config parses custom ports policy`() {
+    fun `tolerant hook config reader preserves stored port policy order`() {
         val cfg =
             requireNotNull(
                 parseCanonicalConfig(
@@ -187,6 +189,7 @@ class StorageConfigTest {
                       "version": 1,
                       "apps": {
                         "com.bank": {
+                          "java": true,
                           "ports": true,
                           "portPolicy": {
                             "mode": "custom",
@@ -202,13 +205,15 @@ class StorageConfigTest {
                 ),
             )
 
+        assertTrue(cfg.apps.getValue("com.bank").java)
+        assertTrue(cfg.apps.getValue("com.bank").ports)
         assertEquals(
             PortPolicy(
                 mode = PortPolicyMode.Custom,
                 rules =
                     listOf(
-                        PortRule(start = 1080),
                         PortRule(protocol = PortProtocol.Tcp, start = 7890, end = 7892),
+                        PortRule(start = 1080),
                     ),
             ),
             cfg.apps.getValue("com.bank").portPolicy,
@@ -246,7 +251,7 @@ class StorageConfigTest {
             assertFalse(app.ports)
             assertEquals(null, app.portPolicy)
             assertTrue(app.native.enabled)
-            assertFalse(canonicalConfigJson(cfg).contains("\"ports\": true"))
+            assertFalse(JSONObject(canonicalConfigJson(cfg)).getJSONObject("apps").getJSONObject("com.bank").getBoolean("ports"))
         }
     }
 
@@ -299,99 +304,6 @@ class StorageConfigTest {
     }
 
     @Test
-    fun `builder preserves an existing native hook list when role remains enabled`() {
-        val existing =
-            CanonicalConfig(
-                apps =
-                    mapOf(
-                        "com.bank" to
-                            CanonicalApp(
-                                native =
-                                    NativeRole(
-                                        enabled = true,
-                                        overrides = NativeHookOverrides(kernel = listOf("sock_ioctl")),
-                                    ),
-                            ),
-                    ),
-            )
-
-        val cfg =
-            buildCanonicalConfig(
-                debug = false,
-                javaPkgs = emptySet(),
-                nativePkgs = setOf("com.bank", "com.new"),
-                hiddenPkgs = emptySet(),
-                observerPkgs = emptySet(),
-                portsPkgs = emptySet(),
-                existing = existing,
-            )
-
-        assertEquals(
-            NativeRole(
-                enabled = true,
-                overrides = NativeHookOverrides(kernel = listOf("sock_ioctl")),
-            ),
-            cfg.apps.getValue("com.bank").native,
-        )
-        assertEquals(NativeRole.All, cfg.apps.getValue("com.new").native)
-    }
-
-    @Test
-    fun `builder preserves an existing java hook list when role remains enabled`() {
-        val existing =
-            CanonicalConfig(
-                apps =
-                    mapOf(
-                        "com.bank" to
-                            CanonicalApp(
-                                java = true,
-                                javaHooks = listOf("lsposed_network_capabilities"),
-                            ),
-                    ),
-            )
-
-        val cfg =
-            buildCanonicalConfig(
-                debug = false,
-                javaPkgs = setOf("com.bank", "com.new"),
-                nativePkgs = emptySet(),
-                hiddenPkgs = emptySet(),
-                observerPkgs = emptySet(),
-                portsPkgs = emptySet(),
-                existing = existing,
-            )
-
-        assertEquals(listOf("lsposed_network_capabilities"), cfg.apps.getValue("com.bank").javaHooks)
-        assertEquals(null, cfg.apps.getValue("com.new").javaHooks)
-    }
-
-    @Test
-    fun `builder preserves an existing ports policy when role remains enabled`() {
-        val policy = requireNotNull(portPolicyForPreset(PORT_PRESET_COMMON_PROXY))
-        val existing =
-            CanonicalConfig(
-                apps =
-                    mapOf(
-                        "com.proxy" to CanonicalApp(ports = true, portPolicy = policy),
-                    ),
-            )
-
-        val cfg =
-            buildCanonicalConfig(
-                debug = false,
-                javaPkgs = emptySet(),
-                nativePkgs = emptySet(),
-                hiddenPkgs = emptySet(),
-                observerPkgs = emptySet(),
-                portsPkgs = setOf("com.proxy", "com.new"),
-                existing = existing,
-            )
-
-        assertEquals(policy, cfg.apps.getValue("com.proxy").portPolicy)
-        assertEquals(null, cfg.apps.getValue("com.new").portPolicy)
-    }
-
-    @Test
     fun `canonical JSON is deterministic and round trips through parser`() {
         val cfg =
             CanonicalConfig(
@@ -426,8 +338,8 @@ class StorageConfigTest {
         val cfg = CanonicalConfig(debug = true, debugSwitch = false)
         val json = canonicalConfigJson(cfg)
 
-        assertTrue(json.contains("\"debug\": true"))
-        assertTrue(json.contains("\"debugSwitch\": false"))
+        assertTrue(JSONObject(json).getBoolean("debug"))
+        assertFalse(JSONObject(json).getBoolean("debugSwitch"))
         assertEquals(cfg, requireNotNull(parseCanonicalConfig(json)))
     }
 
@@ -558,10 +470,6 @@ class StorageConfigTest {
     fun `snapshot builder preserves roles while rebuilding canonical config`() {
         val snapshot =
             TargetsSnapshot(
-                kmodModuleInstalled = true,
-                kpmModuleInstalled = false,
-                zygiskModuleInstalled = false,
-                portsModuleInstalled = true,
                 uidToPkg = mapOf(10123 to "com.observer"),
                 canonicalConfig =
                     CanonicalConfig(

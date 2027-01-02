@@ -1,51 +1,47 @@
 package dev.okhsunrog.vpnhide
 
 import android.content.Context
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticImpactObserver
+import dev.okhsunrog.vpnhide.core.CoreRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-
-/** Runtime channels that must be re-derived after the canonical config changes. */
-internal data class CanonicalActivation(
-    val native: Boolean = true,
-    val ports: Boolean = false,
-)
 
 internal data class CanonicalWriteResult(
     val exitCode: Int,
     val output: String,
     val operation: ConfigOperationResult? = null,
+    /** Set when core refused the save because the native target set does not fit. */
+    val nativeCapacity: NativeCapacityRefusal? = null,
 ) {
     val succeeded: Boolean
         get() = exitCode == 0
 }
 
 /**
- * Sole app-side coordinator for canonical JSON writes and runtime activation.
+ * Sole app-side coordinator for config edits and runtime activation.
  *
- * The process-owned actor serializes fresh field edits through root receipt recovery.
- * The filesystem write remains atomic for system_server and native readers.
+ * The process-owned actor serializes fresh field edits; every config write, native apply and
+ * Ports apply is a typed command to the root core ([CoreSessionClient] over the in-process core-ffi client). Core
+ * is the only writer of the canonical config, `/proc/vpnhide_ctl`, Zygisk targets and Ports
+ * rules. Editor drafts and local preferences stay in Kotlin.
  */
 internal object CanonicalConfigRepository {
     internal val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val runner = RootProcessRunner()
 
     @Volatile private var appContext: Context? = null
+
     private val coordinator =
         ConfigCoordinator(
-            ConfigRootIo { appContext?.let { prepareRootMutationTransport(it, runner) } },
+            prepareCore = { CoreSessions.client },
             processScope,
-            confirmed = { VpnHideLog.enabled = it.debug },
             refresh = { refreshDerivedCaches() },
-            manageLogging = true,
             invalidateObservations = RootSnapshotCache::invalidate,
-            observer = DiagnosticImpactObserver { requireNotNull(appContext).packageName },
         )
     val state = coordinator.view
 
     suspend fun initialize(context: Context): ConfigCoordinatorMode {
         appContext = context.applicationContext
+        CoreRoot.attach(context)
         return coordinator.initialize()
     }
 
@@ -58,12 +54,11 @@ internal object CanonicalConfigRepository {
 
     suspend fun commit(mutation: CanonicalMutation): CanonicalWriteResult = coordinator.submit(mutation)
 
-    suspend fun reconcile(ports: Boolean = false): CanonicalWriteResult =
+    suspend fun reconcile(): CanonicalWriteResult =
         commit(
             CanonicalMutation(
                 emptyList(),
                 source = OperationSource.System,
-                activation = CanonicalActivation(ports = ports),
                 forceActivation = true,
             ),
         )

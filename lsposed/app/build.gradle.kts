@@ -1,6 +1,7 @@
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -47,26 +48,13 @@ tasks.register<Exec>("ktlintCheck") {
     commandLine("ktlint", "$projectDir/src/**/*.kt")
 }
 
-// The native check probes ship two ways from the shared `crates/checks` crate:
-//   - libvpnhide_checks.so — a cdylib loaded in-process (System.loadLibrary)
-//     for the app-view probe (real uid + SELinux domain + zygisk/kernel hooks);
-//   - vhhelper — one root-exec'able bin for checks, observations and the
-//     mutation supervisor. Shipped as an asset, not a jniLib: AGP 9 defaults
-//     to extractNativeLibs=false, so a jniLib isn't a real on-disk file and
-//     can't be exec'd.
-// Built with cargo-ndk (the same toolchain the zygisk module already uses).
-// The helper is never loaded into the app's JNI process. See
-// docs/root-mutation-transport.md.
-// This replaces the gobley/UniFFI plugin (and its AGP-9 fork): the whole native
-// surface is now one JSON-returning function, so codegen bindings aren't worth
-// the dependency. -P 29 matches minSdk (getifaddrs needs API >= 24).
 val rustJniLibsDir = layout.buildDirectory.dir("rustNative/jniLibs")
 val rustAssetsDir = layout.buildDirectory.dir("rustNative/assets")
 
 // Resolve SDK/NDK to plain values at configuration time so the task action
 // captures no Project references (configuration-cache safe). NDK version mirrors
 // android.ndkVersion below.
-val rustNdkVersion = "28.2.13676358"
+val rustNdkVersion = "29.0.14206865"
 val rustSdkDir =
     run {
         val lp = rootProject.file("local.properties")
@@ -85,30 +73,51 @@ val rustNdkDir =
         ?.absolutePath
         ?: rustSdkDir.resolve("ndk/$rustNdkVersion").absolutePath
 val repoDir = projectDir.parentFile.parentFile
-val appNativeCrates =
-    listOf("checks", "checks-jni", "app-helper", "activator", "apatch-abi", "protocol")
-        .map { repoDir.resolve("crates/$it") }
+val isWindowsHost = System.getProperty("os.name").lowercase().contains("windows")
+// Production/build workspace dependencies of core-ffi, shared by Android and
+// host bindings. Keep both paths on one input set; dev-only Core is not linked.
+val coreFfiCrates =
+    listOf(
+        "checks",
+        "core-ffi",
+        "core-client",
+        "core-rpc",
+        "build-contract",
+        "native-policy",
+        "migration-policy",
+        "diagnostic-model",
+        "package-trust",
+        "artifact-model",
+        "protocol",
+    ).map { repoDir.resolve("crates/$it") }
+val coreTrustFile = providers.environmentVariable("VPNHIDE_CORE_TRUST_FILE").orNull?.let(::file)
+val coreBuildSequence = providers.environmentVariable("VPNHIDE_BUILD_SEQUENCE").orElse("0")
+// Existing public trust export and sequence consumed by Rust's build script;
+// no private key or new installation authority is introduced.
+val coreFfiBuildInputs =
+    files(coreFfiCrates, repoDir.resolve("Cargo.toml"), repoDir.resolve("Cargo.lock"), listOfNotNull(coreTrustFile))
 val rustAssetsOut = rustAssetsDir.get().asFile
 
 // Opt-in x86_64 native + APK ABI for running the app on an Android x86_64
 // emulator (arm64 system images don't run on x86 hosts). Enable with
 // `-PvpnhideEmulatorX86` (or `vpnhideEmulatorX86=true` in gradle.properties).
-// Off by default: release and normal dev builds stay arm64-only. Only the
+// Off by default: release and normal dev builds ship both ARM ABIs. Only the
 // `debug` build type honours it. See docs/avd-magisk-testing.md.
 val emulatorX86 = (project.findProperty("vpnhideEmulatorX86") as String?)?.toBoolean() == true
 
 val buildAppNative =
     tasks.register<Exec>("buildAppNative") {
         group = "build"
-        description = "Builds the checks JNI library and unified vhhelper via cargo-ndk."
+        description = "Builds the core-ffi client library via cargo-ndk."
         workingDir = repoDir
         environment("ANDROID_NDK_HOME", rustNdkDir)
+        environment("ANDROID_NDK_ROOT", rustNdkDir)
         environment("NDK_HOME", rustNdkDir)
         // These crate roots contain only source/manifests/build scripts; target
         // output lives at the workspace root and is deliberately not an input.
-        inputs.files(appNativeCrates).withPathSensitivity(PathSensitivity.RELATIVE)
-        inputs.file(repoDir.resolve("Cargo.toml"))
-        inputs.file(repoDir.resolve("Cargo.lock"))
+        inputs.files(coreFfiBuildInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.property("compiledCoreTrustConfigured", coreTrustFile != null)
+        inputs.property("compiledCoreBuildSequence", coreBuildSequence)
         outputs.dir(rustJniLibsDir)
         outputs.dir(rustAssetsDir)
         commandLine(
@@ -136,36 +145,92 @@ val buildAppNative =
                 add("build")
                 add("--profile")
                 add("app-native")
+                // The in-process core client (UniFFI cdylib, loaded by JNA): the app's
+                // only path to config mutations. Shipped in every build type.
                 add("--package")
-                add("vpnhide_checks_jni")
-                add("--package")
-                add("vpnhide_app_helper")
+                add("vpnhide_core_ffi")
                 add("--locked")
             },
         )
-        // Locals (not top-level script vals) so the doLast action captures only
-        // File/Boolean values — required for configuration-cache serialization.
-        val helperBinArm = repoDir.resolve("target/aarch64-linux-android/app-native/vhhelper")
-        val helperDestArm = rustAssetsOut.resolve("bin/arm64-v8a/vhhelper")
-        val helperBinArmv7 = repoDir.resolve("target/armv7-linux-androideabi/app-native/vhhelper")
-        val helperDestArmv7 = rustAssetsOut.resolve("bin/armeabi-v7a/vhhelper")
-        val helperBinX86 = repoDir.resolve("target/x86_64-linux-android/app-native/vhhelper")
-        val helperDestX86 = rustAssetsOut.resolve("bin/x86_64/vhhelper")
-        val copyX86 = emulatorX86
         val obsoleteAssets = rustAssetsOut.resolve("bin")
+        val obsoleteJniRoot = rustJniLibsDir.get().asFile
         doFirst {
-            // Remove obsolete split-helper assets left by pre-helper builds;
-            // this generated APK directory is disposable, unlike root staging.
+            // The app ships no executables (core is the only root process): drop helper
+            // binaries an older build left in this disposable generated dir.
             obsoleteAssets.deleteRecursively()
+            obsoleteJniRoot.walkTopDown().filter { it.name == "libvpnhide_checks.so" }.forEach { it.delete() }
         }
+    }
+
+// Kotlin bindings for the core-ffi client, generated from the crate's UniFFI metadata at
+// build time so they can never drift from the Rust side. Library mode reads metadata
+// symbols, which the stripped Android build drops, so it reads an unstripped host build of
+// the same crate. --no-format: the output must not depend on a locally installed ktlint.
+val coreFfiBindingsDir = layout.buildDirectory.dir("generated/uniffi/kotlin")
+val hostLibName =
+    when {
+        isWindowsHost -> "vpnhide_core_ffi.dll"
+        System.getProperty("os.name").lowercase().contains("mac") -> "libvpnhide_core_ffi.dylib"
+        else -> "libvpnhide_core_ffi.so"
+    }
+val buildCoreFfiHost =
+    tasks.register<Exec>("buildCoreFfiHost") {
+        group = "build"
+        description = "Builds the host core-ffi library the UniFFI bindgen reads metadata from."
+        workingDir = repoDir
+        inputs.files(coreFfiBuildInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.property("compiledCoreTrustConfigured", coreTrustFile != null)
+        inputs.property("compiledCoreBuildSequence", coreBuildSequence)
+        outputs.file(repoDir.resolve("target/debug/$hostLibName"))
+        commandLine("cargo", "build", "--package", "vpnhide_core_ffi", "--lib", "--locked")
+    }
+val generateCoreFfiBindings =
+    tasks.register<Exec>("generateCoreFfiBindings") {
+        group = "build"
+        description = "Generates the Kotlin UniFFI bindings for the core-ffi client."
+        dependsOn(buildCoreFfiHost)
+        workingDir = repoDir
+        val hostLib = repoDir.resolve("target/debug/$hostLibName")
+        val outDir = coreFfiBindingsDir.get().asFile
+        inputs.file(hostLib)
+        outputs.dir(outDir)
+        doFirst { outDir.deleteRecursively() }
+        // Generated code, held to the app's gates: compiled with warnings-as-errors (CI) and
+        // linted. Silence the two findings uniffi's template trips: init checks written as
+        // bare expressions, and java.lang.ref.Cleaner (API 33), which the template only uses
+        // after probing for it with Class.forName, falling back to JNA's cleaner below 33.
         doLast {
-            listOf(helperBinArm to helperDestArm, helperBinArmv7 to helperDestArmv7)
-                .plus(if (copyX86) listOf(helperBinX86 to helperDestX86) else emptyList())
-                .forEach { (source, destination) ->
-                    destination.parentFile.mkdirs()
-                    source.copyTo(destination, overwrite = true)
-                }
+            outDir.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+                file.writeText(
+                    file.readText().replaceFirst(
+                        "@file:Suppress(\"NAME_SHADOWING\")",
+                        "@file:Suppress(\"NAME_SHADOWING\", \"UNUSED_EXPRESSION\")\n" +
+                            "@file:android.annotation.SuppressLint(\"NewApi\")",
+                    ),
+                )
+            }
         }
+        commandLine(
+            "cargo",
+            "run",
+            "--quiet",
+            "--locked",
+            "--package",
+            "vpnhide_core_ffi",
+            "--features",
+            "bindgen",
+            "--bin",
+            "uniffi-bindgen",
+            "--",
+            "generate",
+            "--library",
+            hostLib.absolutePath,
+            "--language",
+            "kotlin",
+            "--no-format",
+            "--out-dir",
+            outDir.absolutePath,
+        )
     }
 
 // The offline user guide is authored once under the repo's docs/help/ (the same
@@ -185,17 +250,16 @@ val syncHelpAssets =
         into(helpAssetsDir.map { it.dir("help") })
     }
 
-tasks.named("preBuild").configure { dependsOn(buildAppNative, syncHelpAssets) }
+tasks.named("preBuild").configure { dependsOn(buildAppNative, generateCoreFfiBindings, syncHelpAssets) }
 
 android {
     namespace = "dev.okhsunrog.vpnhide"
-    // 37 required transitively by material3 1.5.0-alpha22 (compose 1.12.0-alpha).
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
-    // Pin the latest stable NDK (r28.2); r28.0 and r29 are still beta. Without
-    // this AGP falls back to its bundled default, which lags behind. The Rust
-    // cdylibs (zygisk/lsposed native) cross-compile against it via cargo-ndk.
-    ndkVersion = "28.2.13676358"
+    // Keep AGP and cargo-ndk on the same SDK-managed NDK.
+    ndkVersion = rustNdkVersion
 
     // Effective build version from ../scripts/build-version.py:
     //   release tag    -> "0.6.2"
@@ -205,9 +269,8 @@ android {
     // Script is stdlib-only — no `uv` / pip install needed. `python` on
     // Windows, `python3` elsewhere: Ubuntu 22.04+ ships only the latter,
     // Windows python.org / Store installer ships only the former.
-    val isWindows = System.getProperty("os.name").lowercase().contains("windows")
-    val pythonExe = if (isWindows) "python" else "python3"
-    val buildVersion: String =
+    val pythonExe = if (isWindowsHost) "python" else "python3"
+    val buildVersion =
         providers
             .exec {
                 commandLine(
@@ -215,17 +278,52 @@ android {
                     rootProject.projectDir.parentFile
                         .resolve("scripts/build-version.py")
                         .absolutePath,
+                    "--with-code",
                 )
             }.standardOutput.asText
             .get()
             .trim()
+            .lines()
+
+    // An inlined identity stays with code already loaded in system_server after an APK update.
+    val hookSources = file("src/main/kotlin/dev/okhsunrog/vpnhide")
+    val sharedHookSources = rootProject.file("hook-shared-sources.txt").readLines().filter { it.isNotBlank() }
+    val hookDigest = MessageDigest.getInstance("SHA-256")
+    val fingerprintFiles = (
+        fileTree(hookSources.resolve("hook")) { include("**/*.kt") }.files +
+            fileTree(hookSources.resolve("generated")) { include("**/*.kt") }.files + sharedHookSources.map(hookSources::resolve) +
+            listOf(
+                buildFile,
+                rootProject.buildFile,
+                rootProject.file("gradle/libs.versions.toml"),
+                rootProject.file("gradle.properties"),
+                rootProject.file("settings.gradle.kts"),
+            )
+    )
+    fingerprintFiles.sortedBy { it.relativeTo(rootProject.projectDir).path }.forEach {
+        hookDigest.update(it.relativeTo(rootProject.projectDir).path.toByteArray())
+        hookDigest.update(0.toByte())
+        // Release preparation edits this one literal even for a UI-only APK.
+        // Keep the rest of the build settings in the loaded hook identity.
+        if (it == buildFile) {
+            val apkVersionCode = Regex("""(?m)^([ \t]*versionCode = )[0-9]+$""")
+            hookDigest.update(it.readText().replace(apkVersionCode, "\$1<release>").toByteArray())
+        } else {
+            hookDigest.update(it.readBytes())
+        }
+        hookDigest.update(0.toByte())
+    }
+    val hookSourceHash = hookDigest.digest().joinToString("") { "%02x".format(it) }
 
     defaultConfig {
+        buildConfigField("String", "HOOK_SOURCE_SHA256", "\"$hookSourceHash\"")
         applicationId = "dev.okhsunrog.vpnhide"
         minSdk = 28
         targetSdk = 36
         versionCode = 10301
-        versionName = buildVersion
+        // Only a release candidate has a second line. Stable preparation owns the literal above.
+        buildVersion.getOrNull(1)?.let { versionCode = it.toInt() }
+        versionName = buildVersion.first()
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -272,8 +370,8 @@ android {
                 "proguard-debug-rules.pro",
             )
             // Opt-in x86_64 (via -PvpnhideEmulatorX86) so the debug APK installs
-            // on an x86_64 API-28 emulator. Release stays arm64-only (defaultConfig
-            // above) regardless of the flag. See docs/avd-magisk-testing.md.
+            // on an x86_64 API-28 emulator. Release stays arm64-v8a + armeabi-v7a
+            // (defaultConfig above) regardless of the flag. See docs/avd-magisk-testing.md.
             if (emulatorX86) {
                 ndk {
                     abiFilters += "x86_64"
@@ -281,6 +379,16 @@ android {
             }
         }
         create("rawDebug") {
+            initWith(getByName("debug"))
+            signingConfig = signingConfigs.getByName("release")
+            isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
+            matchingFallbacks += listOf("debug")
+        }
+        // Unminified 2.x development build with the same Android identity and
+        // signing configuration as main/debug. It uses the normal core endpoint.
+        create("dev") {
             initWith(getByName("debug"))
             signingConfig = signingConfigs.getByName("release")
             isDebuggable = true
@@ -297,18 +405,23 @@ android {
 
     packaging {
         resources.excludes += "META-INF/*.kotlin_module"
+        // Extract native libs on disk: JNA (the UniFFI runtime) dlopens the core-ffi cdylib
+        // and must find a real file; AGP 9 otherwise keeps libs compressed inside the APK.
+        jniLibs.useLegacyPackaging = true
     }
 
-    // Pick up the cargo-ndk outputs (buildAppNative): cdylib as a jniLib, the
-    // ground-truth probe bin as an asset. buildAppNative runs via preBuild, so
-    // these dirs are populated before the merge/package tasks read them.
-    sourceSets["main"].jniLibs.srcDir(rustJniLibsDir.get().asFile)
-    sourceSets["main"].assets.srcDir(rustAssetsDir.get().asFile)
+    // Pick up the cargo-ndk outputs (buildAppNative) as jniLibs. buildAppNative runs via
+    // preBuild, so the dir is populated before the merge/package tasks read it.
+    sourceSets["main"].jniLibs.directories.add(rustJniLibsDir.get().asFile.absolutePath)
+    // Generated UniFFI bindings (generateCoreFfiBindings, via preBuild).
+    sourceSets["main"].kotlin.directories.add(coreFfiBindingsDir.get().asFile.absolutePath)
+    sourceSets["main"].assets.directories.add(rustAssetsDir.get().asFile.absolutePath)
     // Shared helper response fixtures are consumed by the JVM parser tests and
     // the Rust checks crate, so a contract change cannot update only one side.
-    sourceSets["test"].resources.srcDir(repoDir.resolve("fixtures/app-helper"))
+    sourceSets["test"].resources.directories.add(repoDir.resolve("fixtures/core-probes").absolutePath)
+    sourceSets["test"].resources.directories.add(repoDir.resolve("fixtures/migrations").absolutePath)
     // Offline guide assets synced from docs/help by syncHelpAssets (preBuild).
-    sourceSets["main"].assets.srcDir(helpAssetsDir.get().asFile)
+    sourceSets["main"].assets.directories.add(helpAssetsDir.get().asFile.absolutePath)
 
     // Skip Android Lint on test source sets. Our `src/test/` is pure JVM
     // unit-test logic (filter/recommendation builders) — no Android
@@ -328,6 +441,16 @@ android {
         // app has no dynamic resource lookups (getIdentifier / by-name), so the
         // analysis is exhaustive and false-positive-free here.
         error += "UnusedResources"
+    }
+}
+
+// The dev build carries an explicit pre-release version, independent of the
+// git-derived versionName the shipping builds use.
+androidComponents {
+    onVariants(selector().withBuildType("dev")) { variant ->
+        variant.outputs.forEach { output ->
+            output.versionName.set("2.0.0-alpha0")
+        }
     }
 }
 
@@ -379,8 +502,23 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
     add("rawDebugImplementation", libs.compose.ui.tooling)
 
+    // JNA is the UniFFI Kotlin runtime's loader for the core-ffi cdylib (Native.register).
+    // @aar pulls the per-ABI libjnidispatch.so. Every build type: core is the app's only
+    // path to config mutations.
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Host JVM unit tests touch the bindings' types; the plain jar has no Android natives.
+    testImplementation("net.java.dev.jna:jna:5.19.1")
+
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
     // Virtual-clock coroutine tests (runTest): the Situation grace re-emission.
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+}
+
+// Executable local-policy FFI contracts use the same host library as binding generation.
+tasks.withType<Test>().configureEach {
+    dependsOn(buildCoreFfiHost)
+    // Local Rust policy changes must invalidate cached JVM/FFI results too.
+    inputs.file(repoDir.resolve("target/debug/$hostLibName")).withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("jna.library.path", repoDir.resolve("target/debug").absolutePath)
 }

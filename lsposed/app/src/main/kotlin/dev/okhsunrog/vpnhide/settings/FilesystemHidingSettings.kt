@@ -20,19 +20,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.okhsunrog.vpnhide.CanonicalActivation
 import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.CanonicalEdit
 import dev.okhsunrog.vpnhide.CanonicalMutation
 import dev.okhsunrog.vpnhide.CanonicalToggle
 import dev.okhsunrog.vpnhide.ConfigCoordinatorMode
+import dev.okhsunrog.vpnhide.CoreSessions
 import dev.okhsunrog.vpnhide.LocalConfigWriteAccess
 import dev.okhsunrog.vpnhide.NativeBackendId
 import dev.okhsunrog.vpnhide.OPTIONAL_FEATURE_FILESYSTEM_IFACE_PATHS
 import dev.okhsunrog.vpnhide.R
-import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.StatusBanner
 import dev.okhsunrog.vpnhide.StatusColors
+import dev.okhsunrog.vpnhide.nativeStatusSnapshot
 import dev.okhsunrog.vpnhide.picker.TargetsCache
 import dev.okhsunrog.vpnhide.ui.components.PreferenceRowSwitch
 import dev.okhsunrog.vpnhide.ui.components.SectionHeader
@@ -44,7 +44,7 @@ import kotlinx.coroutines.withContext
 internal fun FilesystemHidingSettingsSection() {
     val scope = rememberCoroutineScope()
     val checkWrite = LocalConfigWriteAccess.current
-    val rootSnapshot by RootSnapshotCache.snapshot.collectAsStateWithLifecycle()
+    val coreUpdate by CoreSessions.updates.collectAsStateWithLifecycle()
     var saving by remember { mutableStateOf(false) }
     var confirmationOpen by remember { mutableStateOf(false) }
     var saveStatus by remember { mutableStateOf<String?>(null) }
@@ -59,13 +59,7 @@ internal fun FilesystemHidingSettingsSection() {
                     ?.optionalFeatures
                     .orEmpty()
         )
-    val runtimeState =
-        remember(enabled, rootSnapshot) {
-            resolveFilesystemHidingState(
-                desiredEnabled = enabled,
-                sections = rootSnapshot?.sections.orEmpty(),
-            )
-        }
+    val runtimeState = remember(coreUpdate) { resolveFilesystemHidingState(coreUpdate.nativeStatusSnapshot()) }
     val savedMessage =
         stringResource(
             if (runtimeState.backend == NativeBackendId.Zygisk) {
@@ -138,7 +132,7 @@ internal fun FilesystemHidingSettingsSection() {
             title = stringResource(R.string.settings_filesystem_hiding),
             subtitle =
                 if (repository.confirmed == null ||
-                    rootSnapshot == null
+                    coreUpdate.state == null
                 ) {
                     stringResource(R.string.settings_loading)
                 } else {
@@ -149,7 +143,7 @@ internal fun FilesystemHidingSettingsSection() {
             progress = saving || pending != null,
             onDisabledClick =
                 if (repository.mode != ConfigCoordinatorMode.Open) {
-                    { checkWrite() }
+                    { val _ = checkWrite() }
                 } else {
                     null
                 },
@@ -180,8 +174,12 @@ internal fun FilesystemHidingSettingsSection() {
 @Composable
 private fun filesystemHidingStatusText(state: FilesystemHidingState): String =
     when (state.status) {
+        FilesystemHidingStatus.Unknown -> {
+            stringResource(R.string.native_status_unknown)
+        }
+
         FilesystemHidingStatus.Unavailable -> {
-            stringResource(R.string.settings_filesystem_hiding_unavailable)
+            stringResource(R.string.native_status_no_selection)
         }
 
         FilesystemHidingStatus.Disabled -> {
@@ -189,34 +187,21 @@ private fun filesystemHidingStatusText(state: FilesystemHidingState): String =
         }
 
         FilesystemHidingStatus.Active -> {
-            stringResource(R.string.settings_filesystem_hiding_active)
+            stringResource(
+                if (state.backend == NativeBackendId.Zygisk) {
+                    R.string.settings_filesystem_hiding_active_zygisk
+                } else {
+                    R.string.settings_filesystem_hiding_active
+                },
+            )
         }
 
         FilesystemHidingStatus.PendingEnable -> {
-            stringResource(
-                if (state.backend == NativeBackendId.Zygisk) {
-                    R.string.settings_filesystem_hiding_pending_enable_zygisk
-                } else {
-                    R.string.settings_filesystem_hiding_pending_enable
-                },
-            )
+            stringResource(R.string.settings_filesystem_hiding_pending_enable)
         }
 
         FilesystemHidingStatus.PendingDisable -> {
-            stringResource(
-                if (state.backend == NativeBackendId.Zygisk) {
-                    R.string.settings_filesystem_hiding_pending_disable_zygisk
-                } else {
-                    R.string.settings_filesystem_hiding_pending_disable
-                },
-            )
-        }
-
-        FilesystemHidingStatus.BootConfigError -> {
-            stringResource(
-                R.string.settings_filesystem_hiding_boot_error,
-                state.errorDetail.orEmpty(),
-            )
+            stringResource(R.string.settings_filesystem_hiding_pending_disable)
         }
 
         FilesystemHidingStatus.HookSetupError -> {
@@ -229,6 +214,5 @@ private suspend fun writeFilesystemHidingSetting(enabled: Boolean): Int =
         .commit(
             CanonicalMutation(
                 listOf(CanonicalEdit.Toggle(CanonicalToggle.Filesystem, enabled)),
-                activation = CanonicalActivation(native = false),
             ),
         ).exitCode

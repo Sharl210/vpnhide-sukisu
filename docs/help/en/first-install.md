@@ -1,39 +1,52 @@
 # First install
 
-VPN Hide is a few pieces working together: this app (the picker), one **native**
-backend, the **Java** layer via LSPosed, and an optional **Ports** module. Check
-[Requirements and compatibility](requirements.md) first.
+Install the VPN Hide APK and **one full Core ZIP from the same release/build**.
+Core contains the native alternatives and Ports. Java/Apps coverage also needs
+LSPosed or a compatible implementation. Check
+[Requirements and compatibility](requirements.md).
 
-The steps below describe the recommended Java + Native setup. You may omit a layer,
-but its detection paths remain uncovered; Ports is optional. See [Requirements](requirements.md).
+**Prefer a compatible kernel backend.** Zygisk hooks run inside app processes;
+banking, anti-fraud and other protected apps may detect the provider or injected
+code and refuse to work. Zygisk is a fallback with reduced coverage, not the
+recommended starting point. A kernel backend does not guarantee invisibility or
+hide an installed Zygisk provider or root. Direct syscalls can bypass libc hooks.
 
 ## Steps
 
-1. **Install the app** — the picker APK from the project's releases. It's the
-   dashboard you're reading this in.
-2. **Grant it root.** VPN Hide needs root to manage hiding. Open the app and
-   grant it in your root manager's prompt (Magisk / KernelSU / APatch). If you
-   miss the prompt, the app shows a **Root access required** screen — grant it,
-   then tap **Check again**.
-3. **Install one native backend.** The Dashboard recommends the best one for your
-   device. Install its module (the ZIP) through your root manager's **Modules**
-   screen — Magisk, KernelSU, APatch or FolkPatch. Install only one native
-   backend; two active at once can conflict.
-4. **Turn on the Java layer.** In LSPosed / LSPosed-Next / Vector, enable
-   **VPN Hide** and add **System Framework** to its scope. Without that scope the
-   Java hooks don't attach.
-5. **(Optional) Install Ports** if you need localhost port hiding.
-6. **Reboot** so the native and Java modules load.
+1. **Install the app** from the paired distribution.
+2. Tap **Install Core**. If asked, choose your active root manager.
+   Confirm there and leave Core enabled. This default method needs no root
+   grant for VPN Hide. To install directly, tap the method above the button,
+   choose **Directly with root**, grant VPN Hide root access in your manager
+   and tap **Install Core with root**. If necessary, install the full
+   `vpnhide-core.zip` from the release in the manager's Modules screen.
+3. **Let Core select Native.** The universal ZIP includes the payloads; see
+   [backend selection](choosing-native.md) and [KPM requirements](kpm-install.md).
+4. **Enable the Java layer** in LSPosed / Vector and add **System Framework** to
+   VPN Hide's scope.
+5. **Ports is optional:** assign its role to apps later; it is included in Core.
+6. **Reboot and unlock** to complete installation.
+
+VPN Hide can send Core to KernelSU, KernelSU Next, KowSU, SukiSU-Nova, BakaSU,
+Magisk (31.1 or later), APatch and FolkPatch. If the manager opens without
+asking you to confirm, check that it manages root on this device. You can
+also open the ZIP from its **Modules** screen. Wait for a successful
+installation before rebooting.
+
+For an upgrade, retain configuration and the working installation until the
+replacement is prepared and verified. Follow Core's migration guidance for old
+separate modules.
 
 ## Check it worked
 
-Open the **Dashboard**. Each installed module should read **Active**, and the
-hero shows **VPN hidden** once a VPN is up and its checks pass. If a module says
-"reboot to activate" or "not active", follow the on-screen hint. Missing scope,
-a not-yet-rebooted module, or two native backends at once are the usual causes.
-
-Then move on to [Set up hiding](configure-hiding.md).
+Open the Dashboard and review Core readiness and retained diagnostics. These do
+not depend on an external VPN being enabled or this APK being routed through it.
+Pending, failed or incomplete evidence is not a successful protection result.
+Then follow [Your first app](first-setup.md), choose roles and tap **Save**.
 
 ## Official downloads
 
-Get the APK and module ZIPs from the [project releases](https://github.com/okhsunrog/vpnhide/releases). Choose the native ZIP recommended for your device; a kernel ZIP is not interchangeable between all phones.
+Use the paired APK and full `vpnhide-core.zip` from
+[project releases](https://github.com/okhsunrog/vpnhide/releases) or the supplied
+matching build. The daemon-only base archive is an internal build input, not the
+complete installer.

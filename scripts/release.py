@@ -18,7 +18,7 @@ What it does, atomically:
   * Regenerate `CHANGELOG.md` and `update-json/changelog.md`.
   * Write `X.Y.Z` into the `VERSION` file.
   * Patch the pinned version in:
-      - `{kmod,kmod/kpm,builtin,zygisk,portshide}/module/module.prop` (version, versionCode)
+      - `{kmod,kmod/kpm,zygisk,core}/module/module.prop` (version, versionCode)
       - `zygisk/Cargo.toml`                            (first `version = "..."`)
       - app-native Cargo manifests under `crates/`     (first `version = "..."`)
       - `lsposed/app/build.gradle.kts`                 (versionCode; versionName
@@ -130,15 +130,12 @@ def patch_all_sources(version: str, version_code: int, *, dry_run: bool) -> None
     """Patch (or, with dry_run, just validate) every version-bearing source file."""
     vc = version_code  # local alias to keep the patch calls within the line limit
     update_module_prop(REPO_ROOT / "kmod/module/module.prop", version, vc, dry_run=dry_run)
-    update_module_prop(REPO_ROOT / "builtin/module/module.prop", version, vc, dry_run=dry_run)
     update_module_prop(REPO_ROOT / "kmod/kpm/module/module.prop", version, vc, dry_run=dry_run)
     update_module_prop(REPO_ROOT / "zygisk/module/module.prop", version, vc, dry_run=dry_run)
-    update_module_prop(REPO_ROOT / "portshide/module/module.prop", version, vc, dry_run=dry_run)
+    update_module_prop(REPO_ROOT / "core/module/module.prop", version, vc, dry_run=dry_run)
     update_cargo_toml(REPO_ROOT / "crates/protocol/Cargo.toml", version, dry_run=dry_run)
     update_cargo_toml(REPO_ROOT / "crates/activator/Cargo.toml", version, dry_run=dry_run)
     update_cargo_toml(REPO_ROOT / "crates/checks/Cargo.toml", version, dry_run=dry_run)
-    update_cargo_toml(REPO_ROOT / "crates/checks-jni/Cargo.toml", version, dry_run=dry_run)
-    update_cargo_toml(REPO_ROOT / "crates/app-helper/Cargo.toml", version, dry_run=dry_run)
     update_cargo_toml(REPO_ROOT / "zygisk/Cargo.toml", version, dry_run=dry_run)
     update_gradle_kts(REPO_ROOT / "lsposed/app/build.gradle.kts", vc, dry_run=dry_run)
 
@@ -196,12 +193,10 @@ def main() -> int:
         REPO_ROOT / "kmod/module/module.prop",
         REPO_ROOT / "kmod/kpm/module/module.prop",
         REPO_ROOT / "zygisk/module/module.prop",
-        REPO_ROOT / "portshide/module/module.prop",
+        REPO_ROOT / "core/module/module.prop",
         REPO_ROOT / "crates/protocol/Cargo.toml",
         REPO_ROOT / "crates/activator/Cargo.toml",
         REPO_ROOT / "crates/checks/Cargo.toml",
-        REPO_ROOT / "crates/checks-jni/Cargo.toml",
-        REPO_ROOT / "crates/app-helper/Cargo.toml",
         REPO_ROOT / "zygisk/Cargo.toml",
         REPO_ROOT / "lsposed/app/build.gradle.kts",
     ]
@@ -237,7 +232,7 @@ def main() -> int:
 
     console.print("  [green]✓[/green] kmod/module/module.prop")
     console.print("  [green]✓[/green] zygisk/module/module.prop")
-    console.print("  [green]✓[/green] portshide/module/module.prop")
+    console.print("  [green]✓[/green] core/module/module.prop")
     console.print("  [green]✓[/green] zygisk/Cargo.toml")
     console.print("  [green]✓[/green] app-native Cargo.toml files")
     console.print("  [green]✓[/green] lsposed/app/build.gradle.kts")
@@ -256,7 +251,10 @@ def main() -> int:
         "review on the Releases page, click Publish"
     )
     console.print("  ./scripts/update-json.sh")
-    console.print(f'  git commit -am "chore: update-json for v{version}"')
+    # `add` first: the first release that ships a new module (2.0: update-core.json)
+    # creates an untracked file that `commit -a` would leave behind.
+    console.print("  git add update-json")
+    console.print(f'  git commit -m "chore: update-json for v{version}"')
     console.print("  git push")
     return 0
 

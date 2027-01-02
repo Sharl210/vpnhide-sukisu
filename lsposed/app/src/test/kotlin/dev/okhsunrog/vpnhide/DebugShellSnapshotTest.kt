@@ -1,7 +1,7 @@
 package dev.okhsunrog.vpnhide
 
+import dev.okhsunrog.vpnhide.core.CoreProbeResult
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,53 +61,24 @@ class DebugShellSnapshotTest {
     }
 
     @Test
-    fun `debug command captures all backend state paths`() {
-        val command = buildDebugShellSnapshotCommand()
-
-        // Paths reach the script through the assignment prelude; check both the
-        // value Kotlin passes and the script's use of it.
-        assertTrue(command.contains("VPNHIDE_BUILTIN_DIR='$BUILTIN_MODULE_DIR'"))
-        assertTrue(command.contains("VPNHIDE_BUILTIN_ACTIVATOR='$BUILTIN_ACTIVATOR'"))
-        assertTrue(command.contains("VPNHIDE_BUILTIN_LOAD_STATUS='$BUILTIN_LOAD_STATUS_FILE'"))
-        assertTrue(command.contains("emit_file builtin_prop"))
-        assertTrue(command.contains("emit_eval builtin_module_state"))
-        assertTrue(command.contains("emit_file builtin_load_status"))
-        assertTrue(command.contains("VPNHIDE_KPM_ACTIVATOR='$KPM_ACTIVATOR'"))
-        assertTrue(command.contains("${'$'}VPNHIDE_KPM_ACTIVATOR state"))
-        assertTrue(command.contains("VPNHIDE_KPM_LOAD_STATUS='$KPM_LOAD_STATUS_FILE'"))
-        assertTrue(command.contains("hash_file ${'$'}VPNHIDE_KPM_DIR/vpnhide.kpm"))
-        assertTrue(command.contains("VPNHIDE_KMOD_LOAD_STATUS='$KMOD_LOAD_STATUS_FILE'"))
-        assertTrue(command.contains("cat ${'$'}VPNHIDE_PROC_CTL"))
-        assertTrue(command.contains(ZYGISK_STATUS_FILE))
-        assertTrue(command.contains("${'$'}VPNHIDE_ZYGISK_DIR/zygisk/arm64-v8a.so"))
-        assertTrue(command.contains("\"${'$'}VPNHIDE_PORTS_DIR\"/module.prop"))
-        assertTrue(command.contains(PORTS_LOAD_STATUS_FILE))
-        assertTrue(command.contains(PORTS_LOAD_LOG_FILE))
-        assertTrue(command.contains("iptables -w 2 -S vpnhide_out"))
-        assertTrue(command.contains("ip6tables -w 2 -S vpnhide_out6"))
-        assertTrue(command.contains(LSPOSED_STATE_FILE))
-        assertTrue(command.contains("/data/adb/lspd/config/modules_config.db"))
-        assertTrue(command.contains("dumpsys connectivity"))
-        assertTrue(command.contains("androidboot[.]serialno"))
-        assertTrue(command.contains("pm list users"))
-        assertTrue(command.contains("pm list packages -U -f --user \"${'$'}PM_USER_ID\""))
-        assertFalse(command.contains("--user all"))
-        assertFalse(command.contains("debug_logging"))
+    fun `framing failure retains partial data and parent probe failure independently`() {
+        val raw =
+            "__VPNHIDE_DEBUG_SECTION_BEGIN__:partial\nkept\n" +
+                "__VPNHIDE_DEBUG_SECTION_BEGIN__:${"x".repeat(10_000)}"
+        val result = snapshotFrom(CoreProbeResult(exit = 7, text = raw), "debug")
+        assertEquals(7, result.exitCode)
+        assertTrue(result.sections["partial"].orEmpty().contains("kept"))
+        assertEquals("partial", result.sections["debug_snapshot_truncated"])
+        assertTrue(result.sections["debug_snapshot_error"].orEmpty().contains("NAME_TOO_LONG"))
+        assertTrue(result.sections["debug_snapshot_error"].orEmpty().contains("exit=7"))
     }
 
     @Test
-    fun `counter command captures hook status without enumerating packages`() {
-        val command = buildHookCounterSnapshotCommand()
-
-        assertTrue(command.contains("VPNHIDE_PROC_CTL='$PROC_CTL'"))
-        assertTrue(command.contains("cat ${'$'}VPNHIDE_PROC_CTL"))
-        assertTrue(command.contains("${'$'}VPNHIDE_KPM_ACTIVATOR state"))
-        assertTrue(command.contains(LSPOSED_STATE_FILE))
-        assertTrue(command.contains(ZYGISK_STATUS_FILE))
-        // The counter baseline is consumed only through counts (backend+uid+hookId),
-        // never package names, so it skips the expensive multi-user pm enumeration.
-        assertFalse(command.contains("pm list packages"))
-        assertFalse(command.contains("dumpsys connectivity"))
-        assertFalse(command.contains("/proc/net/fib_trie"))
+    fun `native decoder matches JVM whitespace semantics over valid BMP scalars`() {
+        val scalars = ('\u0000'..'\uffff').filter { it !in '\ud800'..'\udfff' }
+        val preserved = scalars.filterNot(Char::isWhitespace).joinToString("")
+        val trailing = scalars.filter(Char::isWhitespace).joinToString("")
+        val raw = "__VPNHIDE_DEBUG_SECTION_BEGIN__:x\n$preserved$trailing\n__VPNHIDE_DEBUG_SECTION_END__:x"
+        assertEquals(preserved, parseDebugShellSnapshot(raw)["x"])
     }
 }

@@ -2,30 +2,27 @@ package dev.okhsunrog.vpnhide.debug
 
 import android.content.Context
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import dev.okhsunrog.vpnhide.AgentStatisticsState
 import dev.okhsunrog.vpnhide.DashboardMessage
 import dev.okhsunrog.vpnhide.DashboardState
 import dev.okhsunrog.vpnhide.DebugShellSnapshot
 import dev.okhsunrog.vpnhide.DisplayNativeBackend
-import dev.okhsunrog.vpnhide.KmodLoadStatus
 import dev.okhsunrog.vpnhide.LsposedState
 import dev.okhsunrog.vpnhide.ModuleState
 import dev.okhsunrog.vpnhide.NativeBackendStates
 import dev.okhsunrog.vpnhide.ProtectionCheck
 import dev.okhsunrog.vpnhide.RootSnapshot
-import dev.okhsunrog.vpnhide.detectNativeBackendStates
+import dev.okhsunrog.vpnhide.coreDisplayNativeBackend
 import dev.okhsunrog.vpnhide.detectPortsModule
-import dev.okhsunrog.vpnhide.diagnostics.CheckResults
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticGate
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticReport
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticSummaryInfo
-import dev.okhsunrog.vpnhide.diagnostics.Verdict
-import dev.okhsunrog.vpnhide.diagnostics.buildDiagnosticReport
-import dev.okhsunrog.vpnhide.displayNativeBackend
+import dev.okhsunrog.vpnhide.diagnostics.toDiagnosticInfo
+import dev.okhsunrog.vpnhide.hooksInMask
 import dev.okhsunrog.vpnhide.lsposedHooksActiveThisBoot
-import dev.okhsunrog.vpnhide.parseKpmLoadStatus
-import dev.okhsunrog.vpnhide.readKmodLoadStatus
-import dev.okhsunrog.vpnhide.settings.installedNativeOptionalHooks
+import dev.okhsunrog.vpnhide.nativeLegacyInventory
+import dev.okhsunrog.vpnhide.nativeStatusSnapshot
+import dev.okhsunrog.vpnhide.settings.CoreInstallMethod
+import dev.okhsunrog.vpnhide.settings.SettingsRepository
 import dev.okhsunrog.vpnhide.snapshotRuntimeCheckable
 import dev.okhsunrog.vpnhide.snapshotShellUid
 import kotlinx.serialization.Serializable
@@ -36,13 +33,10 @@ import kotlinx.serialization.json.JsonElement
 /**
  * The one canonical, fully-serializable app-state snapshot.
  *
- * This is the whole point of the debug pipeline: the exact domain objects the UI
- * renders (the [DiagnosticReport], the per-module [ModuleState]s, the active
- * backend) are @Serializable, so the debug dump is `Json.encodeToString(state)` —
- * complete by construction, never a hand-written text projection that drifts out
- * of sync with what the app shows. Everything a bug report needs travels in one
- * object: the derived state, the raw shell sections it was derived from, the
- * captured logs, and the root-shell self-diagnosis.
+ * Retained Core diagnostic evidence, native state, presentation and optional
+ * forensic attachments share one serializable snapshot. Capturing it does not
+ * admit a diagnostic run. Capture time and each source's measurement identity
+ * remain separate; legacy nullable output slots do not recreate removed owners.
  *
  * Nothing machine-parses this format but an operator (or an AI) reading a bug
  * report, so the shape may change freely — but a bundle can arrive months late,
@@ -50,8 +44,8 @@ import kotlinx.serialization.json.JsonElement
  * written against travels with it.
  *
  * The number below is the ONE version of the whole bundle (there is no separate
- * per-object version). Bump it when a field is removed, renamed, or changes
- * meaning; a pure addition needs no bump. Either way `BundleSchemaGoldenTest`
+ * per-object version). Bump it when an exported serializable model changes.
+ * `BundleSchemaGoldenTest`
  * fails until the golden file is updated, so no shape change ships unnoticed.
  * Every version gets a row in the history table in docs/debug-bundle.md — the
  * number is only worth carrying if it can be looked up.
@@ -61,7 +55,7 @@ import kotlinx.serialization.json.JsonElement
  *    names, which also made them unmovable between packages.
  * 1: initial.
  */
-internal const val VPNHIDE_STATE_SCHEMA: Int = 2
+internal const val VPNHIDE_STATE_SCHEMA: Int = 26
 
 /**
  * What to include in a captured [VpnHideState]. The ONE source of truth for the
@@ -95,28 +89,21 @@ internal data class VpnHideState(
     val app: AppInfo,
     val device: DeviceInfo,
     val selfNeedsRestart: Boolean,
-    // The measured diagnostics run. Null when the capture did not run checks
-    // (e.g. the full-logcat recorder just bundles state, no probe run).
-    val gate: DiagnosticGate?,
-    // The identified diagnostic run this capture took its evidence from. Null when
-    // the capture ran no suite, or when no run was admitted at all (the reason is
-    // then in [errors]). Lets a bundle be matched against the run's own attempt.
+    // Legacy compatibility slots, always null for current Core-backed captures.
+    val gate: JsonElement?,
     val selfTestRunId: Long? = null,
-    // The shared diagnostic presentation at assembly time: eligibility, active run,
-    // latest attempt, latest complete measurement with its applicability and
-    // evidence sufficiency — the same projection the screens render, so a bundle
-    // or an agent read cannot disagree with the UI. Null for the logcat recorder.
-    val diagnostics: DiagnosticSummaryInfo? = null,
-    // Verdicts are gate-checked getters on the report (not stored fields), so they
-    // would not otherwise serialize — surface them explicitly, computed once here.
-    val nativeVerdict: Verdict?,
-    val javaVerdict: Verdict?,
-    val report: DiagnosticReport?,
+    val diagnostics: JsonElement? = null,
+    val nativeStatus: dev.okhsunrog.vpnhide.NativeStatusSnapshot? = null,
+    val autonomousDiagnostics: dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticInfo? = null,
+    // Legacy compatibility slots; current assessment belongs to autonomousDiagnostics.
+    val nativeVerdict: JsonElement?,
+    val javaVerdict: JsonElement?,
+    val report: JsonElement?,
     // Per-module state, exactly as the detectors compute it for the dashboard.
     val backends: NativeBackendStates,
     val activeBackend: DisplayNativeBackend,
     val ports: ModuleState,
-    val kmodLoadStatus: KmodLoadStatus?,
+    val kmodLoadStatus: JsonElement? = null,
     // Dashboard derived from the same root snapshot and diagnostic presentation.
     // Null if assembly failed (errors explains why), or for captures that omit it.
     val dashboard: DashboardState? = null,
@@ -140,8 +127,8 @@ internal data class VpnHideState(
     val logcat: String,
     val bootLsposedLogcat: String,
     val lsposedConfigDb: String,
-    // Hook install/counter diagnostics (installed-hook mask, counter deltas across
-    // the forced check run). Null for captures that don't take a counter baseline.
+    // Hook installation/counter forensics over the capture interval. Collection
+    // does not admit a diagnostic run. Null when no baseline was captured.
     val hookReport: String?,
     // The framework network model as this (target) uid sees it after Binder —
     // handles, per-handle facts, legacy answers, callback deliveries — and the
@@ -160,7 +147,8 @@ internal data class VpnHideState(
 @Serializable
 internal data class BeforeCaptureInfo(
     val observedAt: String,
-    val diagnostics: DiagnosticSummaryInfo?,
+    val diagnostics: JsonElement?,
+    val autonomousDiagnostics: dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticInfo? = null,
     val protection: ProtectionCheck?,
     val messages: List<DashboardMessage>,
     val pendingOperationIds: List<Long>,
@@ -174,6 +162,8 @@ internal data class BeforeCaptureInfo(
 internal data class AppInfo(
     val packageName: String,
     val version: String,
+    /** Current local preference. It does not identify a previous installer or a root grant. */
+    val preferredCoreInstallMethod: CoreInstallMethod? = null,
 )
 
 @Serializable
@@ -183,7 +173,11 @@ internal data class DeviceInfo(
     val androidRelease: String,
     val sdk: Int,
     val abis: List<String>,
+    val pageSizeBytes: Long?,
 )
+
+internal fun readPageSizeBytes(query: () -> Long = { Os.sysconf(OsConstants._SC_PAGESIZE) }): Long? =
+    runCatching(query).getOrNull()?.takeIf { it > 0L }
 
 @Serializable
 internal data class DebugCaptureInfo(
@@ -248,12 +242,15 @@ internal fun VpnHideState.toJson(): String = stateJson.encodeToString(this)
 // request via the agent-bridge listInstalledApps call.
 private val REDACTED_SECTIONS = setOf("pm_packages", "pm_users")
 
-/** Drop user-identifying sections from a dumped section map. */
-internal fun redactSections(sections: Map<String, String>): Map<String, String> = sections - REDACTED_SECTIONS
-
-/** Parse the raw canonical-config section into structured JSON, or null if absent/unparseable. */
-private fun parseCanonicalConfigSection(raw: String?): JsonElement? =
-    raw?.takeIf { it.isNotBlank() }?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
+/** Only explicit consent for this capture includes installed packages and profiles. */
+internal fun StateContentOptions.exportSections(
+    root: Map<String, String>,
+    shell: Map<String, String> = emptyMap(),
+): Map<String, String> {
+    if (!forensics) return emptyMap()
+    val sections = shell + root
+    return if (appList) sections else sections - REDACTED_SECTIONS
+}
 
 /**
  * Fold one capture into the canonical [VpnHideState]. The module/liveness state is
@@ -262,11 +259,9 @@ private fun parseCanonicalConfigSection(raw: String?): JsonElement? =
  * export path did. [shellSnapshot] contributes forensic-only sections (network,
  * proc/net, kernel symbols). Both section maps are preserved verbatim.
  *
- * Pure and non-suspending: every input is captured by the caller. [gate] +
- * [checkResults] are non-null only for a real diagnostics run (the debug export);
- * the logcat/kernel captures pass null and carry no [report]. [selfTestRunId]
- * identifies the run those two came from, and is recorded even when the run was
- * blocked, interrupted or failed and therefore contributed no report.
+ * Pure and non-suspending: every input is captured by the caller. Retained Core
+ * evidence keeps its own source/run identity; collecting or packaging this state
+ * does not run checks. Historical report/gate/verdict slots remain null.
  */
 @Suppress("LongParameterList", "LongMethod")
 internal fun buildVpnHideState(
@@ -276,10 +271,7 @@ internal fun buildVpnHideState(
     selfNeedsRestart: Boolean,
     rootSnapshot: RootSnapshot,
     shellSnapshot: DebugShellSnapshot?,
-    gate: DiagnosticGate?,
-    checkResults: CheckResults?,
-    selfTestRunId: Long? = null,
-    diagnostics: DiagnosticSummaryInfo? = null,
+    autonomousSnapshot: dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticSnapshot,
     dmesg: String,
     logcat: String,
     bootLsposedLogcat: String,
@@ -290,42 +282,39 @@ internal fun buildVpnHideState(
     networkView: NetworkViewSnapshot? = null,
     dashboard: DashboardState? = null,
     beforeCapture: BeforeCaptureInfo? = null,
-    config: JsonElement? = null,
     statistics: AgentStatisticsState? = null,
     options: StateContentOptions = StateContentOptions(),
 ): VpnHideState {
     val rootSections = rootSnapshot.sections
-    val currentBootId = rootSections["current_boot_id"].orEmpty()
-    val kpmLoadStatus = parseKpmLoadStatus(rootSections["kpm_load_status"].orEmpty())
-    val backends = detectNativeBackendStates(rootSections, currentBootId, kpmLoadStatus)
-    val activeBackend = displayNativeBackend(backends)
-    val ports = detectPortsModule(rootSections)
-    val kmodLoadStatus =
-        readKmodLoadStatus(
-            currentBootId.trim(),
-            rootSections["kmod_load_status"].orEmpty(),
-            rootSections["kmod_load_dmesg"].orEmpty(),
-        )
-    val installedOptionalHooks = installedNativeOptionalHooks(activeBackend.id, rootSections, currentBootId)
-
-    val report =
-        if (gate != null && checkResults != null) {
-            buildDiagnosticReport(
-                gate = gate,
-                results = checkResults,
-                backend = activeBackend,
-                lsposedActive = lsposedHooksActiveThisBoot(rootSections["lsposed_state"].orEmpty(), currentBootId),
-                complete = true,
-                installedOptionalHooks = installedOptionalHooks,
-            )
+    val nativeStatus = autonomousSnapshot.sources.core.nativeStatusSnapshot()
+    val rootCurrent = autonomousSnapshot.rootJoined
+    val observedBackends = nativeLegacyInventory(rootSections)
+    val backends =
+        if (rootCurrent) {
+            observedBackends
         } else {
-            null
+            observedBackends.copy(
+                kmod = unverifiedExportRuntime(observedBackends.kmod),
+                builtin = unverifiedExportRuntime(observedBackends.builtin),
+                kpm = unverifiedExportRuntime(observedBackends.kpm),
+                zygisk = unverifiedExportRuntime(observedBackends.zygisk),
+            )
         }
-
+    val activeBackend = coreDisplayNativeBackend(backends, nativeStatus)
+    val observedPorts = detectPortsModule(rootSections)
+    val ports = if (rootCurrent) observedPorts else unverifiedExportRuntime(observedPorts)
     return VpnHideState(
         generatedAt = generatedAt,
         captureKind = captureKind,
-        app = AppInfo(context.packageName, appVersionText(context)),
+        app =
+            AppInfo(
+                context.packageName,
+                appVersionText(context),
+                SettingsRepository
+                    .forProcess(context)
+                    .uiState.state.value.settings
+                    ?.coreInstallMethod,
+            ),
         device =
             DeviceInfo(
                 manufacturer = Build.MANUFACTURER,
@@ -333,36 +322,32 @@ internal fun buildVpnHideState(
                 androidRelease = Build.VERSION.RELEASE.orEmpty(),
                 sdk = Build.VERSION.SDK_INT,
                 abis = Build.SUPPORTED_ABIS.orEmpty().toList(),
+                pageSizeBytes = readPageSizeBytes(),
             ),
         selfNeedsRestart = selfNeedsRestart,
-        gate = report?.gate,
-        selfTestRunId = selfTestRunId,
-        diagnostics = diagnostics,
-        nativeVerdict = report?.nativeVerdict,
-        javaVerdict = report?.javaVerdict,
-        report = report,
+        gate = null,
+        selfTestRunId = null,
+        diagnostics = null,
+        autonomousDiagnostics = autonomousSnapshot.toDiagnosticInfo(),
+        nativeStatus = nativeStatus,
+        nativeVerdict = null,
+        javaVerdict = null,
+        report = null,
         backends = backends,
         activeBackend = activeBackend,
         ports = ports,
-        kmodLoadStatus = kmodLoadStatus,
         dashboard = dashboard,
         beforeCapture = beforeCapture,
         // Explicit config (the bridge lean call) wins; otherwise derive it from the
         // raw canonical-config section so the file export carries it structured too.
-        config = config ?: parseCanonicalConfigSection(rootSections["canonical_config"]),
-        statistics = statistics,
+        config = autonomousExportCanonical(autonomousSnapshot),
+        statistics = statistics.takeIf { rootCurrent },
         rootShell = RootShellDiag.from(rootSections),
         // Raw sections only in a forensic capture. Forensic (shell) sections on top of
         // the authoritative root sections; root wins on key collisions. The
         // user-identifying installed-app / profile lists are redacted unless the user
         // explicitly opted in via [StateContentOptions.appList].
-        sections =
-            if (options.forensics) {
-                val merged = shellSnapshot?.sections.orEmpty() + rootSections
-                if (options.appList) merged else redactSections(merged)
-            } else {
-                emptyMap()
-            },
+        sections = options.exportSections(rootSections, shellSnapshot?.sections.orEmpty()),
         dmesg = dmesg,
         logcat = logcat,
         bootLsposedLogcat = bootLsposedLogcat,

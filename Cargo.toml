@@ -1,11 +1,23 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/app-helper",
     "crates/apatch-abi",
     "crates/activator",
+    "crates/native-policy",
+    "crates/migration-policy",
+    "crates/provisioning",
+    "crates/package-trust",
+    "crates/artifact-model",
+    "crates/build-contract",
+    "crates/bounded-process",
+    "crates/maintenance-model",
+    "crates/tooling",
+    "crates/diagnostic-model",
     "crates/checks",
-    "crates/checks-jni",
+    "crates/core-rpc",
+    "crates/core-daemon",
+    "crates/core-ffi",
+    "crates/core-client",
     "crates/protocol",
     "crates/protocol-diff",
     "zygisk",
@@ -13,7 +25,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.101.0"
 license = "MIT"
 
 [profile.release]
@@ -27,9 +39,8 @@ panic = "abort"
 opt-level = 1
 panic = "abort"
 
-# Android app native artifacts must unwind across the thin JNI adapter so it
-# can translate a failed probe into a Java exception instead of aborting the
-# app process. Every APK entry point selects this profile explicitly.
+# Android app native artifacts unwind across the typed FFI so failures can be
+# reported without aborting the app. Every APK entry point selects this profile.
 [profile.app-native]
 inherits = "release"
 opt-level = "z"

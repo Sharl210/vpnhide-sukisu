@@ -19,17 +19,7 @@ class HookPackageBoundaryTest {
     private val mainSources = File("src/main/kotlin/dev/okhsunrog/vpnhide")
     private val hookSources = File(mainSources, "hook")
 
-    private val sharedFiles =
-        setOf(
-            "CanonicalConfigData.kt",
-            "HookMaskData.kt",
-            "GatedLogger.kt",
-            "LogTags.kt",
-            "LsposedState.kt",
-            "AtomicTelemetryData.kt",
-            "PortPolicyData.kt",
-            "Protocol.kt",
-        )
+    private val sharedFiles = File("../hook-shared-sources.txt").readLines().filter { it.isNotBlank() }.toSet()
 
     private fun kotlinFiles(dir: File): List<File> = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
 
@@ -38,8 +28,11 @@ class HookPackageBoundaryTest {
 
     private fun uiOffenders(files: List<File>): List<String> {
         val forbidden = listOf("androidx.", "android.app.", "android.content.Context", "dev.okhsunrog.vpnhide.ui.")
+        // PendingIntent is used by the system_server dispatch hook for Binder delivery.
         return files.flatMap { file ->
-            imports(file).filter { imp -> forbidden.any(imp::startsWith) }.map { "${file.name}: $it" }
+            imports(file)
+                .filter { imp -> imp != "android.app.PendingIntent" && forbidden.any(imp::startsWith) }
+                .map { "${file.name}: $it" }
         }
     }
 

@@ -8,6 +8,7 @@ import dev.okhsunrog.vpnhide.debug.VpnHideState
 import dev.okhsunrog.vpnhide.debug.buildLsposedConfigText
 import dev.okhsunrog.vpnhide.debug.buildVpnHideState
 import dev.okhsunrog.vpnhide.debug.captureBootLsposedLogcat
+import dev.okhsunrog.vpnhide.debug.captureDmesg
 import dev.okhsunrog.vpnhide.debug.captureSelfNetworkView
 import dev.okhsunrog.vpnhide.debug.exportDebug
 import dev.okhsunrog.vpnhide.debug.isoNow
@@ -15,15 +16,15 @@ import dev.okhsunrog.vpnhide.debug.setDebugLoggingEnabled
 import dev.okhsunrog.vpnhide.diagnostics.AppProbeStats
 import dev.okhsunrog.vpnhide.diagnostics.CaptureDiff
 import dev.okhsunrog.vpnhide.diagnostics.DetectionMethod
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticGate
 import dev.okhsunrog.vpnhide.diagnostics.DiagnosticsCache
 import dev.okhsunrog.vpnhide.diagnostics.MethodSurface
 import dev.okhsunrog.vpnhide.diagnostics.buildAppProbeStats
 import dev.okhsunrog.vpnhide.diagnostics.buildHookDiagnosticsText
-import dev.okhsunrog.vpnhide.diagnostics.diagnosticSummary
 import dev.okhsunrog.vpnhide.diagnostics.diffCapture
 import dev.okhsunrog.vpnhide.diagnostics.snapshotCounters
+import dev.okhsunrog.vpnhide.diagnostics.toDiagnosticInfo
 import dev.okhsunrog.vpnhide.generated.HookIds
+import dev.okhsunrog.vpnhide.migration.parseImportedCanonicalConfig
 import dev.okhsunrog.vpnhide.picker.AppListCache
 import dev.okhsunrog.vpnhide.picker.AppSummary
 import dev.okhsunrog.vpnhide.picker.TargetsSnapshot
@@ -32,9 +33,8 @@ import dev.okhsunrog.vpnhide.picker.labelWithUsers
 import dev.okhsunrog.vpnhide.picker.parseTargetsSnapshot
 import dev.okhsunrog.vpnhide.picker.resolveHookSelection
 import dev.okhsunrog.vpnhide.picker.resolveNativeHookSelection
-import dev.okhsunrog.vpnhide.picker.toAutoHideSignal
 import dev.okhsunrog.vpnhide.picker.updateManualHiddenPackages
-import dev.okhsunrog.vpnhide.settings.removeConfiguredPackages
+import dev.okhsunrog.vpnhide.settings.forgetAppSettings
 import dev.okhsunrog.vpnhide.statistics.BackendStatistics
 import dev.okhsunrog.vpnhide.statistics.StatisticsRow
 import dev.okhsunrog.vpnhide.statistics.StatisticsState
@@ -65,27 +65,40 @@ internal object AgentControl {
         options: StateContentOptions = StateContentOptions(),
     ): VpnHideState =
         withAppContext(context) { context ->
-            val requestedRoot = rootSnapshot(refresh == true)
-            // Root, results, presentation and Situation belong to one accepted domain revision.
-            val snapshot = DiagnosticsCache.awaitTerminal(context, selfNeedsRestart = false, root = requestedRoot)
-            val rootSnapshot = requireNotNull(snapshot.rootSnapshot)
-            val diagnostics = snapshot.presentation
-            val derived = loadDashboardState(context, selfNeedsRestart = false, rootSnapshot = rootSnapshot, diagnostics = diagnostics)
-            val protection = overlayCondition(derived.protection, snapshot.situation)
-            val dashboard = derived.copy(protection = protection)
-            val statistics = buildStatisticsState(rootSnapshot).toAgentStatisticsState(selfPackage = context.packageName)
-            val config =
-                snapshot.sources.config.confirmed
-                    ?.let { AgentBridgeJson.parseToJsonElement(canonicalConfigJson(it)) }
+            val errors = mutableListOf<String>()
+            val requestedRoot =
+                dev.okhsunrog.vpnhide.diagnostics.readAutonomousRoot(
+                    read = { rootSnapshot(refresh == true) },
+                    onFailure = { errors += "root snapshot failed: ${it.message}" },
+                )
+            // Core evidence remains readable when optional heavy metadata fails.
+            val snapshot = DiagnosticsCache.awaitSnapshot(requestedRoot)
+            val rootSnapshot = snapshot.rootSnapshot ?: RootSnapshot(emptyMap(), core = snapshot.sources.core)
+            val dashboard =
+                if (snapshot.rootJoined) {
+                    loadDashboardState(
+                        context,
+                        selfNeedsRestart = false,
+                        rootSnapshot = rootSnapshot,
+                        diagnostics = snapshot,
+                    )
+                } else {
+                    null
+                }
+            val statistics =
+                rootSnapshot.takeIf { snapshot.rootJoined }?.let {
+                    buildStatisticsState(
+                        it,
+                    ).toAgentStatisticsState(selfPackage = context.packageName)
+                }
 
             // Forensic blobs (shell snapshot, dmesg, boot logcat, lsposed config,
             // hook counters, raw sections) only on request — they run extra root
             // shells and bloat the live payload. Same options as the file export.
             val shellSnapshot = if (options.forensics) collectDebugShellSnapshot() else null
-            val errors = mutableListOf<String>()
             val networkView =
                 if (options.forensics) {
-                    runCatching { captureSelfNetworkView(context, bridgeGate(protection) == DiagnosticGate.ROUTED) }
+                    runCatching { captureSelfNetworkView(context, expectHidden = false) }
                         .onFailure { errors += "network view: ${it.message}" }
                         .getOrNull()
                 } else {
@@ -98,11 +111,8 @@ internal object AgentControl {
                 selfNeedsRestart = false,
                 rootSnapshot = rootSnapshot,
                 shellSnapshot = shellSnapshot,
-                gate = bridgeGate(protection),
-                checkResults = diagnostics.measurementResults.takeIf { protection is ProtectionCheck.Checked },
-                // The same projection the screens render, so getState and the UI agree.
-                diagnostics = diagnosticSummary(snapshot),
-                dmesg = if (options.forensics) suExec("dmesg 2>/dev/null").second else "",
+                autonomousSnapshot = snapshot,
+                dmesg = if (options.forensics) captureDmesg() else "",
                 logcat = "",
                 bootLsposedLogcat = if (options.forensics) captureBootLsposedLogcat() else "",
                 lsposedConfigDb = if (options.forensics) buildLsposedConfigText(context) else "",
@@ -111,7 +121,6 @@ internal object AgentControl {
                 errors = errors,
                 networkView = networkView,
                 dashboard = dashboard,
-                config = config,
                 statistics = statistics,
                 options = options,
             )
@@ -143,15 +152,24 @@ internal object AgentControl {
         selfNeedsRestart: Boolean? = null,
     ): AgentMutationResult =
         withAppContext(context) { context ->
-            val file =
-                LogcatRecorder.start(
-                    context = context,
-                    selfNeedsRestart = selfNeedsRestart == true,
-                ) ?: error("Full system logcat recording failed to start")
-            AgentMutationResult(
-                ok = true,
-                message = "Full system logcat recording started: ${file.absolutePath}",
-            )
+            when (
+                val outcome =
+                    LogcatRecorder.start(
+                        context = context,
+                        selfNeedsRestart = selfNeedsRestart == true,
+                    )
+            ) {
+                is LogcatRecorder.StartOutcome.Started -> {
+                    AgentMutationResult(
+                        ok = true,
+                        message = "Full system logcat recording started in core: session ${outcome.sessionId}",
+                    )
+                }
+
+                is LogcatRecorder.StartOutcome.Failed -> {
+                    error("Full system logcat recording failed to start: ${outcome.status} ${outcome.detail}".trim())
+                }
+            }
         }
 
     /**
@@ -186,7 +204,10 @@ internal object AgentControl {
         refresh: Boolean? = null,
     ): AgentStatisticsCaptureBaseline =
         withAppContext(context) {
-            snapshotCounters(buildStatisticsState(rootSnapshot(refresh == true))).toAgentStatisticsCaptureBaseline()
+            snapshotCounters(
+                dev.okhsunrog.vpnhide.statistics
+                    .parseCounterState(rootSnapshot(refresh == true).sections),
+            ).toAgentStatisticsCaptureBaseline()
         }
 
     /**
@@ -203,7 +224,9 @@ internal object AgentControl {
         withAppContext(context) { context ->
             diffCapture(
                 baseline = baseline.toCounterMap(),
-                current = buildStatisticsState(rootSnapshot(refresh == true)),
+                current =
+                    dev.okhsunrog.vpnhide.statistics
+                        .parseCounterState(rootSnapshot(refresh == true).sections),
                 selfPackage = context.packageName,
             ).toAgentStatisticsCaptureDiff()
         }
@@ -258,7 +281,6 @@ internal object AgentControl {
                     listOf(CanonicalEdit.Replace(canonical)),
                     bootstrap = true,
                     source = OperationSource.Bridge,
-                    activation = CanonicalActivation(ports = true),
                 ),
             )
         }
@@ -415,7 +437,7 @@ internal object AgentControl {
         autoHideVpnName: Boolean? = null,
     ): AgentMutationResult =
         withAppContext(context) { context ->
-            val apps = AppListCache.loadForAgent(context, force = true)
+            val snapshot = AppListCache.loadSnapshotForAgent(context, force = true)
             val edits =
                 listOfNotNull(
                     autoHideVpnServices?.let {
@@ -427,7 +449,6 @@ internal object AgentControl {
                 CanonicalMutation(
                     edits,
                     source = OperationSource.Bridge,
-                    activation = CanonicalActivation(ports = true),
                     transform = { base ->
                         val nextSettings =
                             base.settings.copy(
@@ -438,7 +459,7 @@ internal object AgentControl {
                             applyAutoHiddenPackages(
                                 config = base.copy(settings = nextSettings),
                                 selfPkg = context.packageName,
-                                signals = apps.map(AppSummary::toAutoHideSignal),
+                                scan = snapshot.autoHide,
                             )
                         canonicalConfigWithSelfTarget(next, context.packageName)
                     },
@@ -456,18 +477,14 @@ internal object AgentControl {
         packageNames: List<String>,
     ): AgentMutationResult =
         withAppContext(context) { context ->
-            val apps = AppListCache.loadForAgent(context, force = true)
-            val visiblePackages = apps.mapTo(mutableSetOf()) { it.packageName }
+            val snapshot = AppListCache.loadSnapshotForAgent(context, force = true)
+            val visiblePackages = snapshot.apps.mapTo(mutableSetOf()) { it.packageName }
             val selected = packageNames.map(::requirePackageName).toSortedSet()
             applyCanonicalMutationForAgent(
                 CanonicalMutation(
                     emptyList(),
                     source = OperationSource.Bridge,
                     declaredWrites = (visiblePackages + selected).mapTo(linkedSetOf()) { ConfigField(listOf("apps", it, "hidden")) },
-                    activation =
-                        CanonicalActivation(
-                            ports = true,
-                        ),
                     transform = { base ->
                         val next =
                             updateManualHiddenPackages(
@@ -475,7 +492,7 @@ internal object AgentControl {
                                 selfPkg = context.packageName,
                                 visiblePackages = visiblePackages,
                                 selectedManualHiddenPackages = selected,
-                                signals = apps.map(AppSummary::toAutoHideSignal),
+                                scan = snapshot.autoHide,
                             )
                         canonicalConfigWithSelfTarget(next, context.packageName)
                     },
@@ -495,15 +512,7 @@ internal object AgentControl {
         withAppContext(context) { context ->
             val packages = packageNames.map(::requirePackageName).toSortedSet()
             if (packages.isEmpty()) return@withAppContext AgentMutationResult(ok = true, message = "No packages to remove")
-            applyCanonicalMutationForAgent(
-                CanonicalMutation(
-                    (packages - context.packageName).map {
-                        CanonicalEdit.RemoveApp(it)
-                    },
-                    source = OperationSource.Bridge,
-                    activation = CanonicalActivation(ports = true),
-                ),
-            )
+            applyCanonicalMutationForAgent(forgetAppSettings(packages, context.packageName, OperationSource.Bridge))
         }
 
     /**
@@ -524,7 +533,7 @@ internal object AgentControl {
      */
     suspend fun activateConfig(context: Context): AgentMutationResult =
         withAppContext(context) { context ->
-            CanonicalConfigRepository.reconcile(ports = true).toAgentMutationResult()
+            CanonicalConfigRepository.reconcile().toAgentMutationResult()
         }
 }
 
@@ -555,7 +564,6 @@ private suspend fun mutateAgentApp(
         CanonicalMutation(
             emptyList(),
             source = OperationSource.Bridge,
-            activation = CanonicalActivation(ports = true),
             declaredWrites = fields.mapTo(linkedSetOf()) { ConfigField(listOf("apps", pkg, it.name.replaceFirstChar(Char::lowercase))) },
             transform = { fresh ->
                 canonicalConfigWithSelfTarget(fresh.withApp(pkg, transform(fresh.apps[pkg] ?: CanonicalApp())), context.packageName)
@@ -586,6 +594,10 @@ private fun buildProtectionState(snapshot: TargetsSnapshot): AgentProtectionStat
 internal fun StatisticsState.toAgentStatisticsState(selfPackage: String? = null): AgentStatisticsState {
     val apps = buildAppProbeStats(this, selfPackage)
     return AgentStatisticsState(
+        source =
+            nativeSource?.let {
+                AgentStatisticsSource(it.current, it.epoch, it.configRevision, it.connectionGeneration, rootObservationId, rootGeneration)
+            },
         hasAnyData = hasAnyData,
         activeBackendCount = activeBackendCount,
         totalRows = totalRows,
@@ -625,6 +637,7 @@ private fun BackendStatistics.toAgentBackendStatistics(): AgentBackendStatistics
 private fun BackendStatistics.statisticsStatusName(): String =
     when {
         unavailableReason != null -> "unavailable"
+        !current -> "unverified"
         status == null -> "no_data"
         status.statusError == HookIds.StatusError.OK -> "ok"
         status.statusError == HookIds.StatusError.PARTIAL_HOOKS -> "partial"

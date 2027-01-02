@@ -24,6 +24,8 @@ internal data class ConfigStatus(
 internal data class ConfigFailureNotice(
     val operationId: Long,
     val status: ConfigStatus,
+    /** Core refused the save because the native target set does not fit: list what to deselect. */
+    val nativeCapacity: NativeCapacityRefusal? = null,
 )
 
 internal data class ConfigDialogState(
@@ -81,8 +83,8 @@ internal fun configNeedsAttention(mode: ConfigCoordinatorMode): Boolean =
 internal fun configFailureNotice(view: ConfigCoordinatorView): ConfigFailureNotice? {
     if (view.mode != ConfigCoordinatorMode.Open || view.rechecking || view.operations.isNotEmpty()) return null
     val result = view.lastResult ?: return null
-    if (result.failure == null) return null
-    return configStatus(view)?.let { ConfigFailureNotice(result.id, it) }
+    if (result.failure == null || result.completion is ConfigCompletion.Removal) return null
+    return configStatus(view)?.let { ConfigFailureNotice(result.id, it, view.lastNativeCapacity) }
 }
 
 internal fun configStatus(view: ConfigCoordinatorView): ConfigStatus? {
@@ -103,13 +105,17 @@ internal fun configStatus(view: ConfigCoordinatorView): ConfigStatus? {
             modeMessage,
             canRecheck =
                 view.mode !in setOf(ConfigCoordinatorMode.Initializing, ConfigCoordinatorMode.Missing),
+            canApply = view.canRepair,
         )
     }
     if (view.operations.isNotEmpty()) return ConfigStatus(ConfigStatusMessage.Applying)
-    return view.lastResult?.let(::configFailureStatus)
+    return view.lastResult?.let { configFailureStatus(it, view.canRepair) }
 }
 
-private fun configFailureStatus(result: ConfigOperationResult): ConfigStatus? {
+private fun configFailureStatus(
+    result: ConfigOperationResult,
+    canRepair: Boolean,
+): ConfigStatus? {
     if (result.failure == null) return null
     val failed = setOf(PhaseOutcome.FailedKnown, PhaseOutcome.Unknown)
     val message =
@@ -118,8 +124,8 @@ private fun configFailureStatus(result: ConfigOperationResult): ConfigStatus? {
             result.phases[ConfigPhase.Secret] in failed -> ConfigStatusMessage.SecretFailed
             result.phases[ConfigPhase.Cleanup] in failed -> ConfigStatusMessage.CleanupFailed
             result.phases[ConfigPhase.Native] in failed || result.phases[ConfigPhase.Ports] in failed -> ConfigStatusMessage.ApplyFailed
-            result.phases[ConfigPhase.Persist] == PhaseOutcome.Confirmed -> ConfigStatusMessage.ApplyFailed
+            result.settingsConfirmed -> ConfigStatusMessage.ApplyFailed
             else -> ConfigStatusMessage.WriteFailed
         }
-    return ConfigStatus(message, canApply = message == ConfigStatusMessage.ApplyFailed)
+    return ConfigStatus(message, canApply = canRepair && message == ConfigStatusMessage.ApplyFailed)
 }

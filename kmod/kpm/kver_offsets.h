@@ -43,8 +43,9 @@ struct vpnhide_offsets {
 	unsigned int socket_sk;
 	unsigned int sock_net;
 
-	/* seq_file.{buf,count} — stable across the seq_file lifetime. */
+	/* seq_file.{buf,size,count} — size bounds output and marks overflow. */
 	unsigned int seqfile_buf;
+	unsigned int seqfile_size;
 	unsigned int seqfile_count;
 
 	/* in_ifaddr.ifa_dev (-> in_device.dev -> net_device). */
@@ -115,6 +116,95 @@ struct vpnhide_vfs_offsets {
 	unsigned int path_dentry;
 };
 
+/* NULL SIOCGIFCONF count walk. Layouts are independently derived from prepared
+ * reference headers/configurations or the actual reference Image instructions;
+ * do not extrapolate a missing family. A symbol alone does not prove live use.
+ */
+struct vpnhide_ifconf_offsets {
+	unsigned int net_dev_base_head;
+	unsigned int netdev_dev_list;
+	unsigned int netdev_ip_ptr;
+	unsigned int in_device_ifa_list;
+	unsigned int in_ifaddr_next;
+	unsigned int in_ifaddr_label;
+	unsigned int sock_from_file_args;
+};
+/* Exact reference configurations, not a claim about every vendor layout.
+ * android12/13-5.10 differ even within one Linux minor family. All candidates
+ * must validate the actual socket namespace, object owners and kernel count;
+ * more than one matching layout is ambiguous and cannot authorize a rewrite.
+ */
+/* Legacy reference Images: derived from the actual dev_ioctl/dev_ifconf and
+ * inet_gifconf machine code; see the dated qualification record. */
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_4_4[] = {
+	{ 272, 80, 696, 16, 16, 72, 2 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_4_9[] = {
+	{ 288, 80, 720, 16, 16, 72, 2 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_4_14[] = {
+	{ 272, 80, 704, 16, 16, 72, 2 },
+	{ 272, 80, 728, 16, 16, 72, 2 }, /* WIRELESS_EXT and VLAN_8021Q */
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_4_19[] = {
+	{ 272, 80, 696, 16, 16, 76, 2 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_4_19_backport[] = {
+	{ 264, 80, 720, 16, 16, 76, 1 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_5_4[] = {
+	{ 144, 80, 720, 16, 16, 76, 2 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_5_10[] = {
+	{ 144, 72, 720, 16, 16, 76, 2 }, /* android12 */
+	{ 144, 72, 728, 16, 16, 76, 2 }, /* android13 */
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_5_15[] = {
+	{ 144, 64, 744, 16, 16, 76, 1 }, /* android13 + android14 */
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_6_1[] = {
+	{ 144, 64, 720, 16, 16, 76, 1 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_6_6[] = {
+	{ 144, 64, 728, 16, 16, 76, 1 },
+};
+static const struct vpnhide_ifconf_offsets vpnhide_ifconf_off_6_12[] = {
+	{ 144, 352, 968, 16, 16, 76, 1 },
+};
+static inline const struct vpnhide_ifconf_offsets *
+vpnhide_select_ifconf_offsets(unsigned int kver, int backported_419,
+			      unsigned int *count)
+{
+	*count = 1;
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 4))
+		return vpnhide_ifconf_off_4_4;
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 9))
+		return vpnhide_ifconf_off_4_9;
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 14)) {
+		*count = 2;
+		return vpnhide_ifconf_off_4_14;
+	}
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 19))
+		return backported_419 ? vpnhide_ifconf_off_4_19_backport :
+					vpnhide_ifconf_off_4_19;
+	if (VPNHIDE_KVER_FAMILY(kver, 5, 4))
+		return vpnhide_ifconf_off_5_4;
+	if (VPNHIDE_KVER_FAMILY(kver, 5, 10)) {
+		*count = 2;
+		return vpnhide_ifconf_off_5_10;
+	}
+	if (VPNHIDE_KVER_FAMILY(kver, 5, 15))
+		return vpnhide_ifconf_off_5_15;
+	if (VPNHIDE_KVER_FAMILY(kver, 6, 1))
+		return vpnhide_ifconf_off_6_1;
+	if (VPNHIDE_KVER_FAMILY(kver, 6, 6))
+		return vpnhide_ifconf_off_6_6;
+	if (VPNHIDE_KVER_FAMILY(kver, 6, 12))
+		return vpnhide_ifconf_off_6_12;
+	*count = 0;
+	return 0;
+}
+
 static const struct vpnhide_vfs_offsets vpnhide_vfs_off_through_6_1 = {
 	.file_f_path = 16,
 	.path_dentry = 8,
@@ -134,8 +224,9 @@ static const struct vpnhide_vfs_offsets vpnhide_vfs_off_6_12 = {
  * GKI 6.1 (android14-6.1, derived from AOSP common source + QEMU-validated).
  * Also covers 6.6 (android15-6.6): every offset here is byte-identical on 6.6,
  * exercised by a separate harness run on a DDK-built 6.6 GKI Image.
- * inet6_ifaddr's prefix up to dad_work is identical to 5.10, so idev@168; the
- * getifaddrs harness confirms that offset for these reference images.
+ * The 6.1 and 6.6 GKI headers place idev at 216 (also verified on Pixel
+ * 6.1 via BTF). Check RTM_GETADDR directly: getifaddrs can omit the
+ * address when the link is hidden even with a wrong idev offset.
  * fib_dump_info uses the fib_rt_info* form (arg 4, like 5.10); fib_info and
  * fib_rule layouts match 5.10; fib6_info has an ANDROID_KABI_RESERVE before
  * fib6_nh[].
@@ -146,10 +237,11 @@ static const struct vpnhide_offsets vpnhide_off_6_1 = {
 	.socket_sk = 24,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
-	.inet6_ifaddr_idev = 168, /* same struct prefix as validated 5.10 */
+	.inet6_ifaddr_idev = 216,
 	.inet6_dev_dev = 0,
 	.addr_fill_argno = 3,
 	/* fib_info identical to 5.10: fib_nhs@96, nh@104, fib_nh[]@128. */
@@ -172,10 +264,9 @@ static const struct vpnhide_offsets vpnhide_off_6_1 = {
 	.fib_rule_uid_end = 124,
 };
 
-/* 6.12 (android16-6.12) — QEMU-validated. Identical to 6.1 EXCEPT struct
- * fib6_info inserted `struct hlist_node gc_link` (16 B) after `expires`,
- * shifting nh@176 and fib6_nh[]@192 (6.1 is 160/176). (fib_info also gained a
- * `pfsrc_removed` bool, but it fits the existing pad so nh stays @104.) */
+/* 6.12 (android16-6.12). fib6_info inserted `struct hlist_node gc_link`
+ * (16 B) after `expires`, shifting nh@176 and fib6_nh[]@192.
+ * fib_info gained a `pfsrc_removed` bool in existing padding, so nh stays @104. */
 static const struct vpnhide_offsets vpnhide_off_6_12 = {
 	.skb_len = 112,
 	/* 6.12 reorganised struct net_device into cacheline groups (TX/TXRX/RX
@@ -186,10 +277,13 @@ static const struct vpnhide_offsets vpnhide_off_6_12 = {
 	.socket_sk = 24,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
-	.inet6_ifaddr_idev = 168,
+	/* Confirmed by BTF on Cuttlefish 6.12.74 and by inet6_fill_ifaddr's
+	 * load instruction on the 6.12.89 QEMU reference Image. */
+	.inet6_ifaddr_idev = 184,
 	.inet6_dev_dev = 0,
 	.addr_fill_argno = 3,
 	.fib_info_fib_nhs = 96,
@@ -219,13 +313,16 @@ static const struct vpnhide_offsets vpnhide_off_5_x = {
 	.socket_sk = 24,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	/* in_ifaddr: hash(16)+ifa_next(8) -> ifa_dev@24; in_device.dev@0. */
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
-	/* inet6_ifaddr.idev@168 (derived; past lock/dad_work — verify via gai),
-	 * inet6_dev.dev@0. */
-	.inet6_ifaddr_idev = 168,
+	/* In GKI 5.10 and 5.15, dad_work starts at 80 and occupies 136
+	 * bytes including Android KABI reserves. Verified by abi-probe.c
+	 * on all four branches. Test RTM_GETADDR directly: getifaddrs can
+	 * drop the IPv6 row when the link is missing even with a bad offset. */
+	.inet6_ifaddr_idev = 216,
 	.inet6_dev_dev = 0,
 	.addr_fill_argno = 3,
 	/* android12-5.10 fib_info (LP64, no ifdefs before fib_nh[]): fib_nhs@96,
@@ -255,7 +352,7 @@ static const struct vpnhide_offsets vpnhide_off_5_x = {
  * 5.10 EXCEPT struct fib6_info gained offload/offload_failed fields (same
  * shape as 6.1), pushing nh@160 and fib6_nh[]@176 (5.10 is 152/168). This is
  * why 5.15 can't share the 5.10 table — its IPv6 route-dump dev would be
- * misread. Everything else (idev@168, fib_info 96/104/128, fib_dump via
+ * misread. Everything else (idev@216, fib_info 96/104/128, fib_dump via
  * fib_rt_info*@arg4, fib_rule) matches 5.10. */
 static const struct vpnhide_offsets vpnhide_off_5_15 = {
 	.skb_len = 112, /* GKI 5.15 has CONFIG_NF_CONNTRACK=y: _nfct@104,
@@ -264,10 +361,11 @@ static const struct vpnhide_offsets vpnhide_off_5_15 = {
 	.socket_sk = 24,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
-	.inet6_ifaddr_idev = 168,
+	.inet6_ifaddr_idev = 216,
 	.inet6_dev_dev = 0,
 	.addr_fill_argno = 3,
 	.fib_info_fib_nhs = 96,
@@ -302,6 +400,7 @@ static const struct vpnhide_offsets vpnhide_off_5_4 = {
 	.socket_sk = 24,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24, /* hash(16)+ifa_next(8) — same as 5.10 */
 	.in_device_dev = 0,
@@ -331,6 +430,32 @@ static const struct vpnhide_offsets vpnhide_off_5_4 = {
 	.fib_rule_uid_end = 124,
 };
 
+/* OnePlus SM8350, 5.4.254 (21e927b4). Scheduler Assist adds ux_work to
+ * work_struct, growing inet6_ifaddr.dad_work by eight bytes. The socket,
+ * packet, IPv4, route and rule offsets match the Android 5.4 reference. */
+static const struct vpnhide_offsets vpnhide_off_5_4_ux = {
+	.skb_len = 112,
+	.socket_sk = 24,
+	.sock_net = 48,
+	.seqfile_size = 8,
+	.seqfile_count = 24,
+	.in_ifaddr_ifa_dev = 24,
+	.inet6_ifaddr_idev = 224,
+	.addr_fill_argno = 3,
+	.fib_info_fib_nhs = 96,
+	.fib_info_nh = 104,
+	.fib_info_fib_nh = 128,
+	.fib_dump_fi_arg = 9,
+	.fib6_info_nh = 152,
+	.fib6_info_fib6_nh = 160,
+	.fib6_info_fib6_dst = 64,
+	.fib_rule_table = 36,
+	.fib_rule_iifname = 88,
+	.fib_rule_oifname = 104,
+	.fib_rule_uid_start = 120,
+	.fib_rule_uid_end = 124,
+};
+
 /* 4.19 (AOSP common android-4.19-q cuttlefish_defconfig + QEMU-validated).
  * Pre-nexthop
  * kernel: fib_info/fib6_info have NO `struct nexthop *nh` field (so the nh
@@ -347,6 +472,7 @@ static const struct vpnhide_offsets vpnhide_off_4_19 = {
 	.socket_sk = 32,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
@@ -379,6 +505,39 @@ static const struct vpnhide_offsets vpnhide_off_4_19 = {
 	.fib_rule_uid_end = 124,
 };
 
+/* Android 4.19 with the nexthop and fib_rt_info backports. Measured on
+ * LineageOS mt6785 f97aad3ac380. This keeps the six-argument address
+ * fillers and 4.x socket, but neither the AOSP 4.19 FIB nor its skb layout.
+ * The patch level alone cannot distinguish these kernels.
+ */
+static const struct vpnhide_offsets vpnhide_off_4_19_backport = {
+	.skb_len = 128,
+	.netdev_name = 0,
+	.socket_sk = 32,
+	.sock_net = 48,
+	.seqfile_buf = 0,
+	.seqfile_size = 8,
+	.seqfile_count = 24,
+	.in_ifaddr_ifa_dev = 24,
+	.in_device_dev = 0,
+	.inet6_ifaddr_idev = 216,
+	.inet6_dev_dev = 0,
+	.addr_fill_argno = 6,
+	.fib_info_fib_nhs = 96,
+	.fib_info_nh = 104,
+	.fib_info_fib_nh = 128,
+	.fib_dump_fi_arg = 4,
+	.fib_dump_fi_via_fri = 1,
+	.fib6_info_nh = 152,
+	.fib6_info_fib6_nh = 160,
+	.fib6_info_fib6_dst = 64,
+	.fib_rule_table = 36,
+	.fib_rule_iifname = 88,
+	.fib_rule_oifname = 104,
+	.fib_rule_uid_start = 120,
+	.fib_rule_uid_end = 124,
+};
+
 /* 4.14 (AOSP common android-4.14-q cuttlefish_defconfig + QEMU-validated).
  * fib_dump_info uses the legacy
  * <5.6 prototype (fi at arg 9), there are no nexthop objects, and IPv6 still
@@ -391,6 +550,7 @@ static const struct vpnhide_offsets vpnhide_off_4_14 = {
 	.socket_sk = 32,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev =
 		24, /* in_ifaddr: hash(16)+ifa_next(8) — same as 5.x */
@@ -427,23 +587,42 @@ static const struct vpnhide_offsets vpnhide_off_4_14 = {
 	.fib_rule_uid_end = 124,
 };
 
+/* MiCode camellian-t-oss f4e416ae, 4.14.186. NET_RX_BATCH_SOLUTION
+ * adds a separate list_head to sk_buff and BRIDGE_NETFILTER adds a
+ * pointer. CFI adds a callback to the timer in inet6_ifaddr.dad_work.
+ * The route and rule structures still use the 4.14 ABI. */
+static const struct vpnhide_offsets vpnhide_off_4_14_mtk = {
+	.skb_len = 144,
+	.socket_sk = 32,
+	.sock_net = 48,
+	.seqfile_size = 8,
+	.seqfile_count = 24,
+	.in_ifaddr_ifa_dev = 24,
+	.inet6_ifaddr_idev = 176,
+	.addr_fill_argno = 6,
+	.fib_info_fib_nhs = 80,
+	.fib_info_fib_nh = 104,
+	.fib_dump_fi_arg = 9,
+	.rt6_via_dst = 1,
+	.rt6_dst = 256,
+	.fib_rule_table = 36,
+	.fib_rule_iifname = 88,
+	.fib_rule_oifname = 104,
+	.fib_rule_uid_start = 120,
+	.fib_rule_uid_end = 124,
+};
+
 /* 4.9 (AOSP common android-4.9-q cuttlefish_defconfig + QEMU-validated).
  * The route/ioctl ABIs match the 4.14 table, but the older delayed_work layout
  * moves inet6_ifaddr.idev to 184. Keep this separate: using the 4.14 offset
- * makes RTM_GETADDR dereference unrelated state on 4.9.
- *
- * Also covers 4.4 (AOSP common android-4.4-p, 4.4.302): every structure and hook
- * signature the KPM reads is byte-identical to 4.9 (verified against the 4.4-p
- * tree), and a separate harness run boots a from-source 4.4 Image. The
- * inet6_ifaddr/delayed_work prefix that pins idev@184 is unchanged from 4.9, and
- * vfs_getattr still takes two args (the kver<4.11 gate in vpnhide_kpm.c already
- * covers both). */
+ * makes RTM_GETADDR dereference unrelated state on 4.9. */
 static const struct vpnhide_offsets vpnhide_off_4_9 = {
 	.skb_len = 120,
 	.netdev_name = 0,
 	.socket_sk = 32,
 	.sock_net = 48,
 	.seqfile_buf = 0,
+	.seqfile_size = 8,
 	.seqfile_count = 24,
 	.in_ifaddr_ifa_dev = 24,
 	.in_device_dev = 0,
@@ -469,13 +648,37 @@ static const struct vpnhide_offsets vpnhide_off_4_9 = {
 	.fib_rule_uid_end = 124,
 };
 
+/* Android 4.4-p (875c0cc8). Both inet6_fill_ifaddr and
+ * inet6_ifa_finish_destroy use idev at 192, eight bytes past 4.9. */
+static const struct vpnhide_offsets vpnhide_off_4_4 = {
+	.skb_len = 120,
+	.socket_sk = 32,
+	.sock_net = 48,
+	.seqfile_size = 8,
+	.seqfile_count = 24,
+	.in_ifaddr_ifa_dev = 24,
+	.inet6_ifaddr_idev = 192,
+	.addr_fill_argno = 6,
+	.fib_info_fib_nhs = 80,
+	.fib_info_fib_nh = 104,
+	.fib_dump_fi_arg = 9,
+	.rt6_via_dst = 1,
+	.rt6_dst_dev = 24,
+	.rt6_dst = 256,
+	.fib_rule_table = 36,
+	.fib_rule_iifname = 88,
+	.fib_rule_oifname = 104,
+	.fib_rule_uid_start = 120,
+	.fib_rule_uid_end = 124,
+};
+
 /*
  * Select the offset table for the running kernel. Returns NULL for an
  * unsupported version — the caller MUST refuse to install hooks then
  * rather than selecting an unverified layout.
  */
 static inline const struct vpnhide_offsets *
-vpnhide_select_offsets(unsigned int kver)
+vpnhide_select_offsets(unsigned int kver, unsigned long (*lookup)(const char *))
 {
 	if (VPNHIDE_KVER_FAMILY(kver, 6, 12))
 		return &vpnhide_off_6_12;
@@ -485,14 +688,36 @@ vpnhide_select_offsets(unsigned int kver)
 		return &vpnhide_off_5_15;
 	if (VPNHIDE_KVER_FAMILY(kver, 5, 10))
 		return &vpnhide_off_5_x;
-	if (VPNHIDE_KVER_FAMILY(kver, 5, 4))
+	if (VPNHIDE_KVER_FAMILY(kver, 5, 4)) {
+		if (lookup("is_uxwork") && lookup("system_ux_wq"))
+			return &vpnhide_off_5_4_ux;
 		return &vpnhide_off_5_4;
-	if (VPNHIDE_KVER_FAMILY(kver, 4, 19))
-		return &vpnhide_off_4_19;
-	if (VPNHIDE_KVER_FAMILY(kver, 4, 14))
+	}
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 19)) {
+		int v4 = !!lookup("fib_nh_common_init");
+		int v6 = !!lookup("fib6_nh_init");
+
+		if (!v4 && !v6)
+			return &vpnhide_off_4_19;
+		/* A partial backport cannot identify the calling convention
+		 * of fib_dump_info. In particular, never treat a table ID as
+		 * the address of a fib_rt_info. */
+		if (v4 && v6 && lookup("fib_dump_info_fnhe") &&
+		    lookup("copy_from_kernel_nofault"))
+			return &vpnhide_off_4_19_backport;
+		return 0;
+	}
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 14)) {
+		if (kver == VPNHIDE_KVER(4, 14, 186) &&
+		    lookup("netif_rx_list_ni") && lookup("rtnl_get_btrace") &&
+		    lookup("__cfi_check") && lookup("nf_ct_get_tuple"))
+			return &vpnhide_off_4_14_mtk;
 		return &vpnhide_off_4_14;
-	if (VPNHIDE_KVER_FAMILY(kver, 4, 9) || VPNHIDE_KVER_FAMILY(kver, 4, 4))
-		return &vpnhide_off_4_9; /* 4.4 is byte-identical to 4.9, see the table */
+	}
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 9))
+		return &vpnhide_off_4_9;
+	if (VPNHIDE_KVER_FAMILY(kver, 4, 4))
+		return &vpnhide_off_4_4;
 	return 0; /* never guess a layout for an unvalidated minor family */
 }
 
@@ -503,9 +728,8 @@ vpnhide_select_vfs_offsets(unsigned int kver)
 		return &vpnhide_vfs_off_6_12;
 	if (VPNHIDE_KVER_FAMILY(kver, 6, 6))
 		return &vpnhide_vfs_off_6_6;
-	if (vpnhide_select_offsets(kver))
-		return &vpnhide_vfs_off_through_6_1;
-	return 0;
+	/* Caller has already checked that the network layout is supported. */
+	return &vpnhide_vfs_off_through_6_1;
 }
 
 #endif /* VPNHIDE_KVER_OFFSETS_H */

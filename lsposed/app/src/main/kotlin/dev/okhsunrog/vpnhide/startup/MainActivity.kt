@@ -47,11 +47,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import dev.okhsunrog.vpnhide.AgentControlBridge
+import dev.okhsunrog.vpnhide.AgentUiScenarioHost
 import dev.okhsunrog.vpnhide.BackgroundUpdateChecks
+import dev.okhsunrog.vpnhide.BuildConfig
 import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.ConfigFeedbackProvider
+import dev.okhsunrog.vpnhide.CoreDownloadButton
 import dev.okhsunrog.vpnhide.DashboardCache
 import dev.okhsunrog.vpnhide.DashboardLoadingState
 import dev.okhsunrog.vpnhide.DashboardScreen
@@ -59,11 +61,12 @@ import dev.okhsunrog.vpnhide.LocalConfigSnackbarInsets
 import dev.okhsunrog.vpnhide.R
 import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.SelfTargetFailureKind
+import dev.okhsunrog.vpnhide.StartupChangelog
 import dev.okhsunrog.vpnhide.VpnHideLog
-import dev.okhsunrog.vpnhide.diagnostics.AppVpnStatePoller
-import dev.okhsunrog.vpnhide.diagnostics.GroundTruthProbe
-import dev.okhsunrog.vpnhide.diagnostics.RoutingGateCache
+import dev.okhsunrog.vpnhide.core.CoreRoot
+import dev.okhsunrog.vpnhide.coreRecoveryUrl
 import dev.okhsunrog.vpnhide.help.HelpScreen
+import dev.okhsunrog.vpnhide.maintenance.CoreInstallFeedback
 import dev.okhsunrog.vpnhide.picker.AppListCache
 import dev.okhsunrog.vpnhide.picker.ProtectionScreen
 import dev.okhsunrog.vpnhide.picker.TargetFilterChips
@@ -73,6 +76,7 @@ import dev.okhsunrog.vpnhide.picker.isMainAppProfile
 import dev.okhsunrog.vpnhide.rememberCanonicalEditor
 import dev.okhsunrog.vpnhide.reportConfigSnackbarInset
 import dev.okhsunrog.vpnhide.settings.AppLanguageContext
+import dev.okhsunrog.vpnhide.settings.BackendMigrationOffer
 import dev.okhsunrog.vpnhide.settings.DiagnosticsSettingsScreen
 import dev.okhsunrog.vpnhide.settings.LocalSettingsInteractor
 import dev.okhsunrog.vpnhide.settings.LocalSettingsState
@@ -103,8 +107,8 @@ class MainActivity : AppCompatActivity() {
         AppLanguageContext.update(this)
         val mainProfile = isMainAppProfile(Process.myUid())
         if (mainProfile) {
-            RootSnapshotCache.setRuntimeProbeSource(GroundTruthProbe.prepare(this)?.absolutePath)
-            // Load canonical debug state before runtime work so first suExec and dashboard bootstrap agree.
+            CoreRoot.attach(this)
+            // Load canonical debug state before runtime work so the first core probe and dashboard bootstrap agree.
             if (CanonicalConfigRepository.state.value.confirmed == null) VpnHideLog.init()
         }
         setContent {
@@ -116,8 +120,44 @@ class MainActivity : AppCompatActivity() {
 private sealed interface RootState {
     data object Granted : RootState
 
-    data object Denied : RootState
+    data class Denied(
+        val title: Int,
+        val message: Int,
+        val needsPair: Boolean = false,
+        val canInstall: Boolean = false,
+    ) : RootState
 }
+
+/** The gate for a startup preparation failure kind; every other failure opens the app. */
+private fun rootGateState(kind: SelfTargetFailureKind?): RootState =
+    when (kind) {
+        SelfTargetFailureKind.RootUnavailable -> {
+            RootState.Denied(R.string.root_error_title, R.string.root_error_message, canInstall = true)
+        }
+
+        SelfTargetFailureKind.OlderCore -> {
+            RootState.Denied(R.string.core_version_mismatch_title, R.string.core_older_message, canInstall = true)
+        }
+
+        SelfTargetFailureKind.CorePermissionDenied -> {
+            RootState.Denied(
+                R.string.core_health_permissiondenied,
+                R.string.core_connection_denied_help,
+            )
+        }
+
+        SelfTargetFailureKind.CoreVersionMismatch -> {
+            RootState.Denied(
+                R.string.core_version_mismatch_title,
+                R.string.core_version_mismatch_message,
+                needsPair = true,
+            )
+        }
+
+        else -> {
+            RootState.Granted
+        }
+    }
 
 @Composable
 private fun BackgroundUpdatePromptDialog(
@@ -199,56 +239,56 @@ fun VpnHideApp(mainProfile: Boolean = isMainAppProfile(Process.myUid())) {
             var rootState by remember { mutableStateOf<RootState?>(null) }
             val rootCheckScope = rememberCoroutineScope()
             val startupCoordinator = remember(context) { StartupCoordinator.forProcess(context.applicationContext) }
-            // The root gate is the self-target preparation itself: its first root
-            // shell is the earliest privileged work of the process, so a separate
-            // `su -c id` probe in front of it only added a serial su spawn (about
-            // 190 ms on Pixel 8 Pro) to every cold start. A denied or interrupted
-            // su surfaces as RootUnavailable; every other failure is shown by the
-            // main screen, as before. "Check again" forces a fresh preparation.
+            // The core gate is the self-target preparation itself: its core root
+            // snapshot is the earliest privileged work of the process. Core missing
+            // or not answering (RootUnavailable) and a core of another release
+            // (OlderCore or CoreVersionMismatch) block here; every other failure is shown by the
+            // main screen. "Check again" forces a fresh preparation.
             val probeRoot: (Boolean) -> Unit = { force ->
                 rootState = null
                 rootCheckScope.launch {
                     startupCoordinator.prepareSelfTargets(force = force)
                     val failure = startupCoordinator.selfTargetState.value as? StartupSelfTargetState.Failed
-                    rootState = if (failure?.kind == SelfTargetFailureKind.RootUnavailable) RootState.Denied else RootState.Granted
+                    rootState = rootGateState(failure?.kind)
                     StartupTrace.mark("root_check_done")
                 }
             }
 
             LaunchedEffect(Unit) { probeRoot(false) }
 
-            if (rootState == RootState.Denied) {
+            val denied = rootState as? RootState.Denied
+            CoreInstallFeedback()
+            if (denied != null) {
                 LaunchedEffect(Unit) { StartupTrace.rootDeniedReady() }
-                RootDeniedScreen(onRecheck = { probeRoot(true) })
+                RootDeniedScreen(denied, onRecheck = { probeRoot(true) })
             } else {
                 // The main screen composes immediately, while the root gate is still
                 // resolving: its own loading skeleton sits inside the real scaffold,
                 // so the header and the tab bar do not jump once data arrives, and
                 // navigation stays available during the startup preparation. One
                 // call site for both states keeps the screen's saved state intact.
-                val granted = rootState == RootState.Granted
-                // Only prompt about background update checks once the app is
-                // actually usable (root granted) — never over the no-root gate.
-                var showBackgroundUpdatePrompt by remember { mutableStateOf(false) }
-                LaunchedEffect(granted, settings.backgroundUpdateChecksConfigured) {
-                    showBackgroundUpdatePrompt =
-                        granted && !settings.backgroundUpdateChecksConfigured
+                ConfigFeedbackProvider {
+                    MainScreen()
+                    if (rootState == RootState.Granted) {
+                        StartupChangelog {
+                            // The migration offer acknowledges display on composition.
+                            // Never compose it underneath a different dialog.
+                            if (settings.backgroundUpdateChecksConfigured) {
+                                BackendMigrationOffer()
+                            } else {
+                                BackgroundUpdatePromptDialog(
+                                    onEnable = {
+                                        settingsInteractor.setBackgroundUpdateChecksEnabled(true)
+                                        requestUpdateNotificationsIfNeeded()
+                                    },
+                                    onDismiss = { settingsInteractor.setBackgroundUpdateChecksEnabled(false) },
+                                )
+                            }
+                        }
+                    }
                 }
-                if (showBackgroundUpdatePrompt) {
-                    BackgroundUpdatePromptDialog(
-                        onEnable = {
-                            showBackgroundUpdatePrompt = false
-                            settingsInteractor.setBackgroundUpdateChecksEnabled(true)
-                            requestUpdateNotificationsIfNeeded()
-                        },
-                        onDismiss = {
-                            showBackgroundUpdatePrompt = false
-                            settingsInteractor.setBackgroundUpdateChecksEnabled(false)
-                        },
-                    )
-                }
-                ConfigFeedbackProvider { MainScreen() }
             }
+            if (settings.agentControlEnabled) AgentUiScenarioHost()
         }
     }
 }
@@ -377,7 +417,7 @@ private fun MainScreen() {
     val appListLoading by AppListCache.loading.collectAsStateWithLifecycle()
     val targetsLoading by TargetsCache.loading.collectAsStateWithLifecycle()
     // The top-bar indicator follows only reads the user asked for: a background
-    // re-derivation (the startup reconcile, a root dependency) is not news to spin for.
+    // re-derivation (a root dependency) is not news to spin for.
     val dashboardLoading by DashboardCache.refreshing.collectAsStateWithLifecycle()
     val statisticsLoading by StatisticsCache.loading.collectAsStateWithLifecycle()
     val dashboardState by DashboardCache.state.collectAsStateWithLifecycle()
@@ -413,10 +453,9 @@ private fun MainScreen() {
     // dashboard data or a terminal load error. Users see the dashboard loading
     // state in place while this happens.
     val uiReady = startupCoordinator.isUiReady(dashboardState, dashboardError)
-    LaunchedEffect(selfNeedsRestart, rootSnapshot, uiReady) {
+    LaunchedEffect(selfNeedsRestart, rootSnapshot) {
         VpnHideLog.setFromRootSnapshot(rootSnapshot)
-        // The runtime reconcile is deferred past first paint; see the coordinator.
-        startupCoordinator.ensureProtectionCacheAfterRootSnapshot(selfNeedsRestart, rootSnapshot, uiReady)
+        startupCoordinator.ensureProtectionCacheAfterRootSnapshot(selfNeedsRestart, rootSnapshot)
     }
 
     var startupTraceMarked by remember { mutableStateOf(false) }
@@ -431,19 +470,11 @@ private fun MainScreen() {
     // on ON_RESUME if it's been a while. Listener lives as long as
     // MainScreen is composed.
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            launch { AppVpnStatePoller.pollWhileVisible() }
-        }
-    }
     DisposableEffect(lifecycleOwner) {
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     startupCoordinator.ensureUpdateFresh(scope)
-                    // Fresh routing evidence on foreground return, independently of
-                    // callbacks hidden by our own Java backend.
-                    RoutingGateCache.refreshOnResume()
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -485,23 +516,6 @@ private fun MainScreen() {
         return
     }
 
-    // Full-screen diagnostics overlay, reachable from a Dashboard message's
-    // "Details" button (the same screen Settings → Diagnostics opens).
-    if (showDiagnostics) {
-        DiagnosticsSettingsScreen(
-            selfNeedsRestart = selfNeedsRestart,
-            onBack = { showDiagnostics = false },
-            // Same locale-gated accelerator hint the dashboard's not-routed card
-            // shows: leave Diagnostics and open the game-accelerators article.
-            onOpenAccelerators = {
-                showDiagnostics = false
-                helpInitialArticle = "game-accelerators"
-                showHelp = true
-            },
-        )
-        return
-    }
-
     val openHelp: (String?) -> Unit = { articleId ->
         helpInitialArticle = articleId
         showHelp = true
@@ -531,6 +545,18 @@ private fun MainScreen() {
     val requestHelpNav: (String) -> Unit = { href ->
         val tearsDown = href.endsWith("diagnostics") || href.endsWith("hidden-apps")
         if (tearsDown && protectionDirty) pendingHelpNav = href else handleHelpNav(href)
+    }
+
+    if (showDiagnostics) {
+        DiagnosticsSettingsScreen(
+            selfNeedsRestart = selfNeedsRestart,
+            onBack = { showDiagnostics = false },
+            onNavigate = { href ->
+                showDiagnostics = false
+                requestHelpNav(href)
+            },
+        )
+        return
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -750,7 +776,6 @@ private fun MainScreen() {
                                 DashboardScreen(
                                     selfNeedsRestart = restart,
                                     onOpenDiagnostics = { showDiagnostics = true },
-                                    onOpenAccelerators = { openHelp("game-accelerators") },
                                     onOpenHelp = openHelp,
                                     modifier = Modifier,
                                 )
@@ -816,6 +841,9 @@ private fun MainScreen() {
 private fun selfTargetErrorBodyRes(kind: SelfTargetFailureKind): Int =
     when (kind) {
         SelfTargetFailureKind.RootUnavailable -> R.string.self_targets_error_body_root
+        SelfTargetFailureKind.CorePermissionDenied -> R.string.core_connection_denied_help
+        SelfTargetFailureKind.OlderCore -> R.string.core_older_message
+        SelfTargetFailureKind.CoreVersionMismatch -> R.string.core_version_mismatch_message
         SelfTargetFailureKind.IncompleteData -> R.string.self_targets_error_body_incomplete
         SelfTargetFailureKind.ConfigWriteFailed -> R.string.self_targets_error_body_write
         SelfTargetFailureKind.Unknown -> R.string.self_targets_error_body_unknown
@@ -840,18 +868,34 @@ private fun RootPreparationErrorScreen(
             title = stringResource(R.string.self_targets_error_title),
             body = stringResource(selfTargetErrorBodyRes(kind)),
             detail = detail.takeIf { it.isNotBlank() },
-            actionLabel = stringResource(R.string.vpn_off_retry),
+            actionLabel = stringResource(R.string.retry),
             onAction = onRetry,
         )
     }
 }
 
 @Composable
-private fun RootDeniedScreen(onRecheck: () -> Unit) {
+private fun RootDeniedScreen(
+    denied: RootState.Denied,
+    onRecheck: () -> Unit,
+) {
+    val version = BuildConfig.VERSION_NAME
+    val url = coreRecoveryUrl(version, denied.needsPair)
+    val hint = if (url == null) "\n\n" + stringResource(R.string.core_test_pair, version) else ""
+    val installing = url != null && denied.canInstall && !denied.needsPair
     StartupBlockingScreen(
-        title = stringResource(R.string.root_error_title),
-        body = stringResource(R.string.root_error_message),
-        actionLabel = stringResource(R.string.root_error_recheck),
+        title = stringResource(denied.title),
+        body = stringResource(denied.message) + hint,
+        actionLabel = if (installing) null else stringResource(R.string.root_error_recheck),
         onAction = onRecheck,
+        secondaryAction =
+            url?.let {
+                {
+                    CoreDownloadButton(it, denied.needsPair, denied.canInstall)
+                    if (installing) {
+                        TextButton(onClick = onRecheck) { Text(stringResource(R.string.root_error_recheck)) }
+                    }
+                }
+            },
     )
 }

@@ -1,12 +1,12 @@
 # vpnhide — control & stats protocol
 
 Single source of truth for the runtime wire exchanged with the native backends
-(`.ko`, KPM, Zygisk) and for the telemetry wire emitted by `.ko`, KPM, and
+(`.ko`, Builtin, KPM, Zygisk) and for the telemetry wire emitted by `.ko`, Builtin, KPM and
 LSPosed. This document is the **arbiter** for those bytes: when two
 implementations disagree, this file decides who is wrong. Every implementation
 (C / Rust / Kotlin) and every test vector references it.
 
-Status: **two protocols** over one lexical core and one hook-id registry —
+The **two stable protocols** share a lexical core and one hook-id registry —
 `control` **v2** (the `config` payload) and `telemetry` **v1** (`stats` +
 `status`). Both frozen; all seven OPEN items (§10) are resolved. See §3 for why
 the split exists and what it costs to move either number.
@@ -68,13 +68,18 @@ only in telemetry v1: its configuration input belongs to the storage contract.
 | Language | Component | Wire responsibility |
 |---|---|---|
 | C | `.ko` + KPM | parse control config; emit telemetry. Freestanding core in `kmod/shared/vpnhide_logic.h`. |
-| Rust | `crates/protocol` + activators | format control snapshots, validate native telemetry, and implement KPM framing. |
+| Rust | `crates/protocol` + `crates/activator` (linked into core) | format control snapshots, validate native telemetry, and implement KPM framing. |
 | Rust | Zygisk cdylib | parse its control profile from `targets.txt`. |
-| Kotlin | app | parse telemetry for dashboard, diagnostics, and statistics. |
+| Rust | `crates/protocol` through app-local `core-ffi` | read telemetry/header/block fields for dashboard, diagnostics and statistics; Kotlin only maps typed records. No RPC. |
 | Kotlin | LSPosed hook | emit telemetry-shaped status/stats from `system_server`; config comes from canonical JSON. |
 
-Parser parity across C, Rust, and Kotlin is held by golden vectors and
-differential testing (§8), not by shared runtime code.
+Control parser parity across freestanding C and Rust is held by golden vectors
+and differential testing (§8). APK telemetry readers share Rust's wire grammar;
+the independent Kotlin LSPosed producer keeps golden emission tests and runs
+without loading app-native/JNA classes. The tolerant display reader preserves
+full unsigned counters, skips malformed individual cells and never qualifies a
+complete capture. The separate strict kernel-test reader continues to reject
+truncated or duplicate captures. All app-local reads are bounded to 1 MiB.
 
 ---
 
@@ -120,7 +125,7 @@ These are *why* the format is what it is. Do not "simplify" against them.
 
   | protocol | kinds | version | writer → reader | cost of a bump |
   |---|---|---|---|---|
-  | **control** | `config` | **2** | activator → backend | none — both are files in one flashable zip and update atomically |
+  | **control** | `config` | **2** | core → backend | none — both are files in one flashable zip and update atomically |
   | **telemetry** | `stats`, `status` | **1** | backend → app | breaks an older APK's dashboard and diagnostics; the app updates on its own schedule |
 
   `stats` and `status` are one protocol, not two: a single `/proc/vpnhide_ctl`
@@ -215,7 +220,7 @@ end <count>
   have no PackageManager so they cannot key on package names, and Zygisk (which
   runs in the target's own process and could match either way) keys on `getuid()`
   for one grammar across all channels. The package→UID resolution is the
-  producer's job (the activator), the same for all backends.
+  producer's job (core), the same for all backends.
 - `end <count>` — **mandatory**. `count` is the total number of uid tokens the
   producer wrote. Missing, or not equal to what the reader counted ⇒ reject the
   payload whole. This is the truncation fuse: the KPM copies a config through a
@@ -271,6 +276,9 @@ error <code>
   native `CAP_NET_RAW` gate below 5.3, so a full install there is 10 bits and
   `error 0x0`, not `partial_hooks`. Readers must judge completeness from the
   backend's own `error`, not by diffing `hooks` against the universal set.
+  Core excludes that bit from the installation requirements for a live
+  pre-5.3 KPM and applies the same rule to backend selection. It keeps the
+  installed mask verbatim. The socket self-test still measures actual access.
 - `error <code>` — `0x0` = healthy; non-zero is the single dominant fault code
   (§5.1). At most one `error` line.
 
@@ -279,7 +287,7 @@ reasons the app cannot otherwise see (no node, no logs unless `debug`). It turns
 those into a readable state instead of a silent no-op. Activation diagnostics use
 the same error vocabulary; in particular, a KPM loader can report
 `conflicting_backend` when it detects the `.ko`. The guard itself is an activation
-rule documented in [storage.md](storage.md#43-native-backend-selection-and-safety).
+rule documented in [storage.md](storage.md#43-kernel-safety).
 
 ### 4.4 Numeric primitive
 
@@ -321,7 +329,7 @@ and both are special-cased to their keyword/line.
 
 ### 4.6 Example
 
-config (activator → backend):
+config (core → backend):
 
 ```
 vpnhide 2 config
@@ -376,7 +384,7 @@ Current shared kernel hooks (`.ko` / KPM, 11): `fib_route_seq_show`,
 `fib_nl_fill_rule`, `socket_bind_interface`. Both kernel backends and Zygisk
 also own the optional `filesystem_iface_paths` capability bit. For `.ko`/KPM,
 whether the global hook group is installed is outside control v2. For Zygisk,
-the activator includes the bit in a target mask only while the same canonical
+core includes the bit in a target mask only while the same canonical
 feature is enabled; the process-local libc group reports successful
 installation through the app heartbeat rather than telemetry v1. See
 [storage.md](storage.md#22-optional-features). Current LSPosed Java hooks (8):
@@ -422,7 +430,7 @@ backend reads its own profile.
 | Channel | config records it acts on | emits stats? | emits status? |
 |---|---|---|---|
 | `.ko` / built-in / KPM | `debug`, `default`, `targets`, `end` (kernel-owned mask bits) | yes | yes (§4.3) |
-| Zygisk | `debug`, `targets`, `end`; its activator rejects a non-zero `default` because it cannot inject into every unlisted process | no | no; its app heartbeat is not telemetry v1 |
+| Zygisk | `debug`, `targets`, `end`; core rejects a non-zero `default` because it cannot inject into every unlisted process | no | no; its app heartbeat is not telemetry v1 |
 | LSPosed | — does **not** consume control v2; it reads canonical JSON directly | yes | yes |
 
 A control consumer ignores mask bits it does not own (`mask & own_hooks`). The
@@ -431,9 +439,9 @@ backend takes only its slice. Telemetry producers use the same global hook IDs,
 so the app can merge `.ko`/KPM and LSPosed counters without remapping them.
 
 Native-backend selection is not encoded in the payload. A backend simply applies
-the control snapshot it receives. The app-side priority and the KPM/`.ko` safety
+the control snapshot it receives. Core selection and the KPM/`.ko` safety
 guard are activation policy; see
-[storage.md](storage.md#43-native-backend-selection-and-safety).
+[storage.md](storage.md#43-kernel-safety).
 
 ---
 
@@ -508,15 +516,15 @@ page 0x27ff 0x2801 0x2
 
 The fields are the requested cursor, the next cursor (or literal `done`), and
 the number of UID rows carried by this page. UID rows are strictly increasing
-and contain only UIDs greater than `after`. The activator validates the echoed
+and contain only UIDs greater than `after`. Core validates the echoed
 cursor, monotonic next cursor, row count, and every numeric field while holding
 the cross-process ctl0 lock across the full loop. It then folds all pages into
 one ordinary `vpnhide 1 stats` block, so the APK parser is unchanged.
 
 A non-final page deliberately omits the trailing `\n`; the `page` record itself
-is complete. An old activator therefore applies its existing truncation rule and
+is complete. An old core therefore applies its existing truncation rule and
 drops the incomplete stats instead of presenting a partial total. A final page
-uses `page <requested> done <count>\n`. Conversely, a new activator accepts a
+uses `page <requested> done <count>\n`. Conversely, a new core accepts a
 newline-terminated legacy response with no `page` trailer as a complete
 single-page snapshot from an older backend.
 
@@ -563,13 +571,13 @@ runtimes use low command id `ctl0=0x1022`, but their calling conventions differ:
 - **APatch:** syscall number `45`, arg0 is the real SuperKey, command word uses
   APatch's `0x1158` marker. APatch's public `apd` CLI manages APM ZIP modules
   only; it does **not** expose `kpm ctl0`. APatch's own app controls KPMs through
-  native JNI `sc_kpm_*` calls, so the vpnhide activator does the same directly.
-  The activator probes `SUPERCALL_HELLO` before control, so a
+  native JNI `sc_kpm_*` calls, so VPN Hide Core does the same directly.
+  Core probes `SUPERCALL_HELLO` before control, so a
   missing KernelPatch runtime or invalid credential fails before a stray
   original syscall can run. Credential storage is specified in
   [storage.md](storage.md#6-apatch-superkey).
 - **KPatch-Next:** syscall number `45`, arg0 is `NULL`, and the kernel side gates
-  calls by root UID rather than a SuperKey. The activator issues no raw
+  calls by root UID rather than a SuperKey. Core issues no raw
   command-word marker here — it drives KPatch-Next through the runtime's own
   `kpatch kpm ...` CLI. With the standalone
   KPatch-Next-Module that binary lives under
@@ -577,9 +585,10 @@ runtimes use low command id `ctl0=0x1022`, but their calling conventions differ:
 
 Do not ship one generic `kpatch` binary for both runtimes.
 
-Caveats from CLI/shell delivery on KPatch-Next: shell-quote the payload (single
-quotes; the format contains no `'`). APatch does not pass the key through an
-external CLI argv; the activator calls the supercall from its own process.
+KPatch-Next delivery: core execs `kpatch` directly and passes the payload as one
+argv element, with no shell in between, so nothing is quoted. APatch does not pass
+the key through an external CLI argv; core calls the supercall from its own
+process.
 
 ---
 
@@ -620,8 +629,8 @@ catching what the previous misses.
 - **Layer 4 — version fuse.** `version` in the header turns any drift that slips
   all tests into a loud refusal rather than a silent misparse (§3).
 
-The `status_fields` vectors exercise the Rust/Kotlin status consumers; C emits
-status and checks its existing emission vectors. Both consumers preserve missing
+The `status_fields` vectors exercise the Rust consumer directly and through actual
+APK JNI bindings; C emits status and checks its existing emission vectors. Readers preserve missing
 fields separately from zero. Display callers may supply defaults, but kernel
 ownership checks require a complete status: an absent backend must never become
 backend zero (kmod). Backend identities come from the generated registry enum;
@@ -654,7 +663,7 @@ Recorded so they are not re-litigated.
 - **Binary fixed-layout structs at the kernel boundary (ioctl)** — type-safe and
   a clean single source via `bindgen`, but loses catability (no `cat`/`echo` for
   direct debugging), and `MAX_*` arrays bake ceilings into the ABI: a new field
-  shifts layout and forces a synchronous rebuild across 7 KMIs. Fragile to
+  shifts layout and forces a synchronous rebuild across all kmod profiles. Fragile to
   evolution. (If binary is ever needed, prefer TLV over flat structs.)
 - **Per-op commands / deltas** (`set`/`add`/`del`/`clear`) — friendlier to
   `echo >>`, but reintroduces stateful, history-dependent application: an
@@ -691,7 +700,7 @@ Recorded so they are not re-litigated.
   exposes `kpm ctl0 <name> <payload>` through its keyless `kpatch` CLI, and the
   CLI **does forward `out_msg` to stdout** — so no extra root binary is needed
   for read-back there. APatch does not expose `kpm ctl0` through `apd`; the
-  activator calls the runtime-specific supercall directly. Authentication and
+  core calls the runtime-specific supercall directly. Authentication and
   credential persistence belong to [storage.md](storage.md#6-apatch-superkey).
   The `.kpm` is cross-version, but the userspace transport is not.
 - **OPEN-6 — `debug` placement. RESOLVED: folded into the config snapshot.**
@@ -705,3 +714,25 @@ Recorded so they are not re-litigated.
   §4.1), so it costs nothing structurally and exposes the grammar +
   replace-whole semantics in a single `cat` (§2). All seven OPEN items are
   now resolved; both protocols (control v2, telemetry v1) are frozen.
+
+### Bundled Zygisk activation envelope (implementation in progress)
+
+Bundled Zygisk has a private outer `vpnhide zygisk-activation 1` envelope containing
+`boot <UUID>`, `generation <durable operation identity>`, then the exact existing
+control-v2 policy. It is bounded to 64 KiB and published atomically in
+`zygisk-activation.txt`. This does not alter kernel control-v2 or telemetry-v1 and
+does not require rebuilding an existing compatible built-in kernel. Missing or
+stale-boot authorization fails closed for bundled mode. Separate legacy module
+compatibility remains explicit; Core recipients never fall back to `targets.txt`.
+
+The [current managed lifecycle](core-module-lifecycle.md#managed-discovery-preparation-boundary)
+uses a separate recipient. The main Core module has no autoload directory.
+An authorization governs new process launches. It cannot remove hooks from
+existing processes.
+
+### Diagnostic RAW control v3
+
+Retired on 16 December 2026. Historical references to this section describe
+the [former contract](https://github.com/okhsunrog/vpnhide/blob/ae5cb346/docs/protocol.md#diagnostic-raw-control-v3).
+Current kernel diagnostics use a [TUN twin](diagnostics.md). The regular
+configuration and telemetry versions remain 2 and 1.

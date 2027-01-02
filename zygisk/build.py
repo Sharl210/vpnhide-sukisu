@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build the native library for aarch64 Android and package it into an
-installable KernelSU/Magisk module zip.
+"""Build both Android Zygisk ABIs as an internal unified-Core assembly input.
+
+The output ZIP is not a separate user installation; both ABIs ship in Core.
 
 Requirements:
   - rustup target aarch64-linux-android (already installed)
@@ -19,11 +20,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from build_lib import (  # type: ignore[import-not-found]
-    build_activator_bins,
     detect_android_ndk,
     get_build_version,
     make_zip,
-    stage_activator_bins,
+    stamp,
 )
 
 
@@ -67,16 +67,7 @@ def main() -> int:
         env=env,
         check=True,
     )
-    # Zygisk hooks 32-bit app processes too (zygote32), so the activator ships
-    # for both ABIs; customize.sh keeps the one matching the device $ARCH.
-    activators = build_activator_bins(
-        script_dir.parent,
-        "zygisk",
-        abis=("arm64", "armv7"),
-        android_ndk_home=android_ndk_home,
-        target_dir=target_dir,
-    )
-    assert activators is not None  # required=True by default: raises if unavailable
+    # Zygisk hooks 32-bit app processes too (zygote32); ship both ABIs of the .so.
 
     # One .so per ABI. NeoZygisk's loader picks the matching file for each
     # target process by its bitness, so both must ship in the module.
@@ -108,9 +99,6 @@ def main() -> int:
     (staging / "zygisk").mkdir(parents=True, exist_ok=True)
     for abi, so_src in so_by_abi.items():
         shutil.copy(so_src, staging / "zygisk" / f"{abi}.so")
-    # Stage both ABIs (arm64 + armv7); customize.sh selects by device $ARCH.
-    stage_activator_bins(activators, staging)
-
     # Get build version
     build_version = get_build_version(script_dir.parent)
 
@@ -120,21 +108,17 @@ def main() -> int:
     module_prop = staging / "module.prop"
     content = module_prop.read_text(encoding="utf-8")
     content = re.sub(r"^version=.*", f"version=v{build_version}", content, flags=re.MULTILINE)
+    # Only the complete Core distribution has an update channel.
+    content = re.sub(r"^updateJson=.*\n?", "", content, flags=re.MULTILINE)
     module_prop.write_text(content, encoding="utf-8")
     print(f"Stamped module.prop version=v{build_version}")
-
-    # CI sets UPDATE_JSON_URL so Magisk/KSU knows where to check for updates;
-    # local dev builds leave it unset and ship without updateJson.
-    update_json_url = os.environ.get("UPDATE_JSON_URL")
-    if update_json_url:
-        with open(module_prop, "a", encoding="utf-8") as f:
-            f.write(f"updateJson={update_json_url}\n")
 
     # Zip it
     out_zip = script_dir / "target" / "vpnhide-zygisk.zip"
     if out_zip.exists():
         out_zip.unlink()
 
+    stamp(staging, script_dir.parent, "zygisk", build_version)
     make_zip(staging, out_zip)
 
     print()

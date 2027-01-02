@@ -266,18 +266,16 @@ static ssize_t ctl_write(struct file *file, const char __user *ubuf,
 	buf = kmalloc(count + 1, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
+	if (copy_from_user(buf, ubuf, count)) {
+		kfree(buf);
+		return -EFAULT;
+	}
+	buf[count] = '\0';
 	newt = kcalloc(MAX_TARGET_UIDS, sizeof(*newt), GFP_KERNEL);
 	if (!newt) {
 		kfree(buf);
 		return -ENOMEM;
 	}
-
-	if (copy_from_user(buf, ubuf, count)) {
-		kfree(newt);
-		kfree(buf);
-		return -EFAULT;
-	}
-	buf[count] = '\0';
 
 	/* Seed `dbg` with the live value so an absent `debug` line means
 	 * "unchanged from current", per §4.3. */
@@ -418,7 +416,7 @@ static const struct file_operations ctl_proc_ops = {
 /*  /proc/vpnhide_diag — read-only field-debugging dump               */
 /*                                                                    */
 /*  NOT part of the frozen control/telemetry wire: a separate proc     */
-/*  node, plain human-readable text, never parsed by the activator or  */
+/*  node, plain human-readable text, never parsed by VPN Hide Core or  */
 /*  app. Reports the live is_vpn_ifname() verdict over every netdev in */
 /*  the reader's netns — for root-causing an unexpected match hiding a  */
 /*  non-VPN interface. Deliberately reports the CURRENT verdict as-is,  */

@@ -12,9 +12,6 @@ lsposed/.idea/
 lsposed/*.iml
 lsposed/local.properties
 lsposed/captures/
-# Fork: the release key is committed so every release carries one certificate
-# (a per-build key would force users to uninstall to upgrade). The upstream
-# ignore rules stay for any other keystore material.
 lsposed/*.jks
 lsposed/*.keystore
 !lsposed/release.jks
@@ -61,3 +58,9 @@ kmod/kpm/module-staging/
 
 # Local working notes / handoffs / design drafts — never part of a product commit.
 /scratchpad/
+
+# Core module (vpnhide_core)
+core/target/
+
+# Generated local/CI probe binaries and linker wrappers
+/.artifacts/

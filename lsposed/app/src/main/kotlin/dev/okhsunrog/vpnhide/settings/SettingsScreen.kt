@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
@@ -55,7 +54,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -65,6 +64,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,15 +73,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.okhsunrog.vpnhide.CanonicalActivation
 import dev.okhsunrog.vpnhide.CanonicalConfig
 import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.CanonicalEdit
@@ -91,34 +89,32 @@ import dev.okhsunrog.vpnhide.CanonicalToggle
 import dev.okhsunrog.vpnhide.ConfigCoordinatorMode
 import dev.okhsunrog.vpnhide.ContactModal
 import dev.okhsunrog.vpnhide.DonateModal
-import dev.okhsunrog.vpnhide.FullResetDialog
 import dev.okhsunrog.vpnhide.LegacyImportDialog
-import dev.okhsunrog.vpnhide.LegacyImportPrompt
 import dev.okhsunrog.vpnhide.LocalConfigWriteAccess
 import dev.okhsunrog.vpnhide.R
 import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.buildCanonicalConfigFromTargetsSnapshot
-import dev.okhsunrog.vpnhide.buildSuperkeyClearCommand
-import dev.okhsunrog.vpnhide.buildSuperkeyWriteCommand
 import dev.okhsunrog.vpnhide.canonicalConfigJson
+import dev.okhsunrog.vpnhide.core.CoreRootEffect
 import dev.okhsunrog.vpnhide.diagnostics.DebugToolsSection
 import dev.okhsunrog.vpnhide.diagnostics.DiagnosticsScreen
 import dev.okhsunrog.vpnhide.help.HelpScreen
+import dev.okhsunrog.vpnhide.migration.LegacyImportPrompt
+import dev.okhsunrog.vpnhide.migration.parseImportedCanonicalConfig
+import dev.okhsunrog.vpnhide.migration.parseLegacyConfigCandidate
+import dev.okhsunrog.vpnhide.migration.readCanonicalImportText
+import dev.okhsunrog.vpnhide.migration.toPrompt
 import dev.okhsunrog.vpnhide.next
-import dev.okhsunrog.vpnhide.parseImportedCanonicalConfig
-import dev.okhsunrog.vpnhide.parseLegacyConfigCandidate
 import dev.okhsunrog.vpnhide.picker.AppListCache
-import dev.okhsunrog.vpnhide.picker.AppSummary
+import dev.okhsunrog.vpnhide.picker.AutoHideScan
 import dev.okhsunrog.vpnhide.picker.TargetsCache
 import dev.okhsunrog.vpnhide.picker.TargetsSnapshot
 import dev.okhsunrog.vpnhide.picker.applyAutoHiddenPackages
-import dev.okhsunrog.vpnhide.picker.toAutoHideSignal
 import dev.okhsunrog.vpnhide.settings.CornerStyle
 import dev.okhsunrog.vpnhide.settings.LocalSettingsInteractor
 import dev.okhsunrog.vpnhide.settings.LocalSettingsState
 import dev.okhsunrog.vpnhide.settings.ThemeMode
 import dev.okhsunrog.vpnhide.shouldRequestUpdateNotificationPermission
-import dev.okhsunrog.vpnhide.toPrompt
 import dev.okhsunrog.vpnhide.ui.components.ButtonSpinner
 import dev.okhsunrog.vpnhide.ui.components.EnhancedButton
 import dev.okhsunrog.vpnhide.ui.components.EnhancedOutlinedButton
@@ -178,10 +174,20 @@ fun SettingsScreen(
         if (requestedSubScreen != null) onRequestedSubScreenConsumed()
     }
 
+    val navigateFromHelp: (String) -> Unit = { href ->
+        helpOpen = false
+        diagnosticsOpen = href.endsWith("diagnostics")
+        when {
+            diagnosticsOpen -> Unit
+            href.endsWith("hidden-apps") -> hiddenAppsOpen = true
+            else -> onOpenTabFromHelp(href)
+        }
+    }
     if (diagnosticsOpen) {
         DiagnosticsSettingsScreen(
             selfNeedsRestart = selfNeedsRestart,
             onBack = { diagnosticsOpen = false },
+            onNavigate = navigateFromHelp,
         )
         return
     }
@@ -197,14 +203,7 @@ fun SettingsScreen(
         HelpScreen(
             initialArticleId = null,
             onClose = { helpOpen = false },
-            onNavigate = { href ->
-                helpOpen = false
-                when {
-                    href.endsWith("hidden-apps") -> hiddenAppsOpen = true
-                    href.endsWith("diagnostics") -> diagnosticsOpen = true
-                    else -> onOpenTabFromHelp(href)
-                }
-            },
+            onNavigate = navigateFromHelp,
         )
         return
     }
@@ -337,6 +336,7 @@ fun SettingsScreen(
             }
 
             UpdatesSettingsSection()
+            BackendChoiceSettingsSection()
             AutoHideSettingsSection(onOpenHiddenApps = { hiddenAppsOpen = true })
             FilesystemHidingSettingsSection()
             DiagnosticsSettingsSection(onOpen = { diagnosticsOpen = true })
@@ -344,7 +344,7 @@ fun SettingsScreen(
             ConfigBackupSection()
             SuperkeySettingsSection()
             CommunitySettingsSection()
-            ResetSettingsSection(selfNeedsRestart = selfNeedsRestart)
+            ResetSettingsSection()
             DeveloperSettingsSection(onOpen = { developerOpen = true })
         }
     }
@@ -366,6 +366,8 @@ private fun UpdatesSettingsSection() {
             title = stringResource(R.string.settings_background_update_checks),
             subtitle = stringResource(R.string.settings_background_update_checks_sub),
             icon = Icons.Default.Update,
+            index = 0,
+            count = 2,
             checked = settings.backgroundUpdateChecksEnabled,
             onCheckedChange = { enabled ->
                 interactor.setBackgroundUpdateChecksEnabled(enabled)
@@ -374,23 +376,7 @@ private fun UpdatesSettingsSection() {
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun ResetSettingsSection(selfNeedsRestart: Boolean?) {
-    var open by remember { mutableStateOf(false) }
-    if (open) {
-        FullResetDialog(selfNeedsRestart = selfNeedsRestart == true, onDismiss = { open = false })
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        SettingsSectionHeader(stringResource(R.string.settings_reset_section))
-        PreferenceRow(
-            title = stringResource(R.string.reset_button),
-            subtitle = stringResource(R.string.reset_button_sub),
-            icon = Icons.Default.DeleteForever,
-            onClick = { open = true },
-        )
+        CoreInstallPreference()
     }
 }
 
@@ -430,8 +416,23 @@ private fun CommunitySettingsSection() {
 internal fun DiagnosticsSettingsScreen(
     selfNeedsRestart: Boolean?,
     onBack: () -> Unit,
-    onOpenAccelerators: (() -> Unit)? = null,
+    onNavigate: (String) -> Unit,
 ) {
+    // Both entry points keep the list position while reading a check's help article.
+    val scroll = rememberScrollState()
+    var article by rememberSaveable { mutableStateOf<String?>(null) }
+    if (article != null) {
+        HelpScreen(
+            initialArticleId = article,
+            onClose = { article = null },
+            closeOnArticleBack = true,
+            onNavigate = { href ->
+                article = null
+                onNavigate(href)
+            },
+        )
+        return
+    }
     SettingsSubScreenScaffold(stringResource(R.string.settings_diagnostics_title), onBack) { padding ->
         if (selfNeedsRestart == null) {
             Box(
@@ -443,8 +444,8 @@ internal fun DiagnosticsSettingsScreen(
         } else {
             DiagnosticsScreen(
                 selfNeedsRestart = selfNeedsRestart,
-                modifier = Modifier.padding(padding),
-                onOpenAccelerators = onOpenAccelerators,
+                onOpenHelp = { article = it },
+                modifier = Modifier.padding(padding).verticalScroll(scroll),
             )
         }
     }
@@ -537,11 +538,17 @@ private fun ConfigBackupSection() {
     var status by remember { mutableStateOf<String?>(null) }
     val rootSnapshot by RootSnapshotCache.snapshot.collectAsStateWithLifecycle()
     // Pre-1.0 config still on disk (see LegacyConfigImport). Derived from the
-    // shared root snapshot TargetsCache already loads — no extra su round-trip.
+    // shared root snapshot TargetsCache already loads — no extra core round-trip.
     val legacyPrompt =
         remember(rootSnapshot, targets) {
-            val uidToPkg = targets?.uidToPkg ?: return@remember null
-            rootSnapshot?.let { parseLegacyConfigCandidate(it.sections, uidToPkg)?.toPrompt() }
+            val inventory = targets ?: return@remember null
+            rootSnapshot?.let {
+                parseLegacyConfigCandidate(
+                    it.sections,
+                    inventory.packageUids,
+                    inventory.nativeInventoryComplete,
+                )?.toPrompt()
+            }
         }
     val exportDone = stringResource(R.string.settings_config_export_done)
     val exportFailed = stringResource(R.string.settings_config_export_failed)
@@ -873,7 +880,7 @@ private fun SuperkeySettingsSection() {
     val repository by CanonicalConfigRepository.state.collectAsStateWithLifecycle()
     val pending = CanonicalToggle.RememberSuperkey in repository.pending
     val checkWrite = LocalConfigWriteAccess.current
-    var superkey by remember { mutableStateOf("") }
+    val superkey = remember { TextFieldState() }
     var saving by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     val remembered = targets?.apatchSuperkeySaved == true
@@ -899,21 +906,21 @@ private fun SuperkeySettingsSection() {
                 ),
             icon = Icons.Default.Lock,
         )
-        OutlinedTextField(
-            value = superkey,
-            onValueChange = {
-                superkey = it
-                status = null
-            },
+        LaunchedEffect(superkey.text) {
+            if (superkey.text.isNotEmpty()) status = null
+        }
+        OutlinedSecureTextField(
+            state = superkey,
+            textObfuscationMode = TextObfuscationMode.Hidden,
             label = { Text(stringResource(R.string.settings_superkey_placeholder)) },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(modifier = Modifier.fillMaxWidth()) {
             TextButton(
                 onClick = write@{
-                    if (!checkWrite()) return@write
+                    if (repository.recovery?.clearSuperkey != null || repository.recovery == null) {
+                        if (!checkWrite()) return@write
+                    }
                     saving = true
                     status = null
                     scope.launch {
@@ -921,7 +928,7 @@ private fun SuperkeySettingsSection() {
                         saving = false
                         status = if (exit == 0) clearedMessage else failedMessage
                         if (exit == 0) {
-                            superkey = ""
+                            superkey.clearText()
                         }
                     }
                 },
@@ -932,20 +939,22 @@ private fun SuperkeySettingsSection() {
             Spacer(Modifier.width(8.dp))
             EnhancedButton(
                 onClick = write@{
-                    if (!checkWrite()) return@write
+                    if (repository.recovery?.setSuperkey != null || repository.recovery == null) {
+                        if (!checkWrite()) return@write
+                    }
                     saving = true
                     status = null
-                    val keyToWrite = superkey
+                    val keyToWrite = superkey.text.toString()
                     scope.launch {
                         val exit = withContext(Dispatchers.IO) { writeSuperkeySetting(remember = true, superkey = keyToWrite) }
                         saving = false
                         status = if (exit == 0) storedMessage else failedMessage
                         if (exit == 0) {
-                            superkey = ""
+                            superkey.clearText()
                         }
                     }
                 },
-                enabled = !saving && !pending && superkey.isNotBlank() && targets != null,
+                enabled = !saving && !pending && superkey.text.isNotBlank() && targets != null,
                 modifier = Modifier.weight(1f),
             ) {
                 if (saving || pending) {
@@ -962,13 +971,12 @@ private suspend fun writeSuperkeySetting(
     remember: Boolean,
     superkey: String,
 ): Int {
-    val secretCommand = if (remember) buildSuperkeyWriteCommand(superkey) else buildSuperkeyClearCommand()
+    val secretEffect = if (remember) CoreRootEffect.SetSuperkey(superkey) else CoreRootEffect.ClearSuperkey
     return CanonicalConfigRepository
         .commit(
             CanonicalMutation(
                 listOf(CanonicalEdit.Toggle(CanonicalToggle.RememberSuperkey, remember)),
-                coupledCommands = listOf(secretCommand),
-                activation = CanonicalActivation(native = remember),
+                coupledEffects = listOf(secretEffect),
             ),
         ).exitCode
 }
@@ -1014,8 +1022,7 @@ private suspend fun importConfigFromUri(
         runCatching {
             context.contentResolver
                 .openInputStream(uri)
-                ?.bufferedReader(StandardCharsets.UTF_8)
-                ?.use { it.readText() }
+                ?.use(::readCanonicalImportText)
         }.getOrNull() ?: return ConfigImportResult.InvalidJson
     val canonical = parseImportedCanonicalConfig(raw, context.packageName) ?: return ConfigImportResult.InvalidJson
     val result =
@@ -1023,7 +1030,6 @@ private suspend fun importConfigFromUri(
             CanonicalMutation(
                 listOf(CanonicalEdit.Replace(canonical)),
                 bootstrap = true,
-                activation = CanonicalActivation(native = true, ports = true),
             ),
         )
     if (!result.succeeded) return ConfigImportResult.RootFailed
@@ -1033,14 +1039,12 @@ private suspend fun importConfigFromUri(
 @Composable
 private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val targets by TargetsCache.snapshot.collectAsStateWithLifecycle()
-    val apps by AppListCache.apps.collectAsStateWithLifecycle()
-    var saving by remember { mutableStateOf<AutoHideSetting?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
+    val snapshot by AppListCache.value.collectAsStateWithLifecycle()
+    val apps = snapshot?.apps
+    val scan = snapshot?.autoHide ?: AutoHideScan.Unavailable
     var unavailableDialogOpen by remember { mutableStateOf(false) }
-    val unavailableRemovedMessage = stringResource(R.string.settings_unavailable_configured_removed)
-    val unavailableFailedMessage = stringResource(R.string.settings_unavailable_configured_failed)
+    var forgotten by remember { mutableIntStateOf(0) }
     val repository by CanonicalConfigRepository.state.collectAsStateWithLifecycle()
     val canonical = repository.confirmed
     val hiddenSummary =
@@ -1054,7 +1058,7 @@ private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
                     hiddenAppStates(
                         config = cfg,
                         selfPkg = context.packageName,
-                        signals = appList.map(AppSummary::toAutoHideSignal),
+                        signals = scan.signals,
                     ),
                 )
             }
@@ -1073,22 +1077,8 @@ private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
                 )
             }
         }
-    val dataReady = targets != null && apps != null && saving == null
+    val dataReady = targets != null && apps != null
     val checkWrite = LocalConfigWriteAccess.current
-
-    fun removeUnavailableConfigured(packages: Set<String>) {
-        if (!checkWrite()) return
-        saving = AutoHideSetting.UnavailableConfigured
-        status = null
-        scope.launch {
-            val exit = withContext(Dispatchers.IO) { writeRemoveUnavailableConfiguredApps(context, packages) }
-            saving = null
-            status = if (exit == 0) unavailableRemovedMessage else unavailableFailedMessage
-            if (exit == 0) {
-                unavailableDialogOpen = false
-            }
-        }
-    }
 
     LaunchedEffect(Unit) {
         TargetsCache.ensureLoaded()
@@ -1107,10 +1097,9 @@ private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
             enabled = apps != null,
             write = { enabled ->
                 val selfPkg = context.packageName
-                val signals = apps.orEmpty().map(AppSummary::toAutoHideSignal)
                 CanonicalConfigRepository.commit(
                     CanonicalMutation(listOf(CanonicalEdit.Toggle(CanonicalToggle.AutoHideServices, enabled)), transform = { fresh ->
-                        applyAutoHiddenPackages(fresh, selfPkg, signals)
+                        applyAutoHiddenPackages(fresh, selfPkg, scan)
                     }),
                 )
             },
@@ -1125,10 +1114,9 @@ private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
             enabled = apps != null,
             write = { enabled ->
                 val selfPkg = context.packageName
-                val signals = apps.orEmpty().map(AppSummary::toAutoHideSignal)
                 CanonicalConfigRepository.commit(
                     CanonicalMutation(listOf(CanonicalEdit.Toggle(CanonicalToggle.AutoHideName, enabled)), transform = { fresh ->
-                        applyAutoHiddenPackages(fresh, selfPkg, signals)
+                        applyAutoHiddenPackages(fresh, selfPkg, scan)
                     }),
                 )
             },
@@ -1150,136 +1138,46 @@ private fun AutoHideSettingsSection(onOpenHiddenApps: () -> Unit) {
             subtitle =
                 if (targets == null || apps == null) {
                     stringResource(R.string.settings_unavailable_configured_loading)
+                } else if (unavailableConfigured.isEmpty()) {
+                    stringResource(R.string.settings_unavailable_configured_empty)
                 } else {
-                    stringResource(R.string.settings_unavailable_configured_sub, unavailableConfigured.size)
+                    pluralStringResource(
+                        R.plurals.settings_unavailable_configured_sub,
+                        unavailableConfigured.size,
+                        unavailableConfigured.size,
+                    )
                 },
             icon = Icons.Default.Delete,
             index = 3,
             count = 4,
             enabled = dataReady && unavailableConfigured.isNotEmpty(),
-            onClick = { if (checkWrite()) unavailableDialogOpen = true },
+            onClick = {
+                if (checkWrite()) {
+                    forgotten = 0
+                    unavailableDialogOpen = true
+                }
+            },
         )
-        SettingsStatusLine(status)
+        if (forgotten > 0) {
+            SettingsStatusLine(pluralStringResource(R.plurals.settings_unavailable_configured_removed, forgotten, forgotten))
+        }
     }
 
     if (unavailableDialogOpen) {
-        UnavailableConfiguredAppsDialog(
+        UnavailableAppsDialog(
             apps = unavailableConfigured,
-            saving = saving == AutoHideSetting.UnavailableConfigured,
-            onDismiss = { if (saving != AutoHideSetting.UnavailableConfigured) unavailableDialogOpen = false },
-            onRemove = { app -> removeUnavailableConfigured(setOf(app.packageName)) },
-            onRemoveAll = { removeUnavailableConfigured(unavailableConfigured.mapTo(mutableSetOf()) { it.packageName }) },
+            partial = scan.partial,
+            onClose = { count ->
+                forgotten = count
+                unavailableDialogOpen = false
+            },
         )
     }
-}
-
-private enum class AutoHideSetting {
-    VpnService,
-    VpnName,
-    UnavailableConfigured,
-}
-
-@Composable
-private fun UnavailableConfiguredAppsDialog(
-    apps: List<UnavailableConfiguredApp>,
-    saving: Boolean,
-    onDismiss: () -> Unit,
-    onRemove: (UnavailableConfiguredApp) -> Unit,
-    onRemoveAll: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_unavailable_configured_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_unavailable_configured_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                    items(apps, key = { it.packageName }) { app ->
-                        UnavailableConfiguredAppRow(
-                            app = app,
-                            saving = saving,
-                            onRemove = { onRemove(app) },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onRemoveAll, enabled = !saving && apps.isNotEmpty()) {
-                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.settings_unavailable_configured_remove_all))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) {
-                Text(stringResource(R.string.btn_cancel))
-            }
-        },
-    )
-}
-
-@Composable
-private fun UnavailableConfiguredAppRow(
-    app: UnavailableConfiguredApp,
-    saving: Boolean,
-    onRemove: () -> Unit,
-) {
-    val roleLabels =
-        mapOf(
-            ConfiguredAppRole.Java to stringResource(R.string.chip_java_full),
-            ConfiguredAppRole.Native to stringResource(R.string.chip_native_full),
-            ConfiguredAppRole.AppHiding to stringResource(R.string.chip_app_hiding_full),
-            ConfiguredAppRole.Ports to stringResource(R.string.chip_ports_full),
-            ConfiguredAppRole.Hidden to stringResource(R.string.settings_role_hidden),
-        )
-    val roleText = app.roles.joinToString(", ") { roleLabels.getValue(it) }
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = app.packageName,
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                text = roleText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        TextButton(onClick = onRemove, enabled = !saving) {
-            Text(stringResource(R.string.settings_unavailable_configured_remove))
-        }
-    }
-}
-
-private suspend fun writeRemoveUnavailableConfiguredApps(
-    context: android.content.Context,
-    packages: Set<String>,
-): Int {
-    if (packages.isEmpty()) return 0
-    return CanonicalConfigRepository
-        .commit(
-            CanonicalMutation(
-                (packages - context.packageName).map { CanonicalEdit.RemoveApp(it) },
-                activation = CanonicalActivation(ports = true),
-            ),
-        ).exitCode
 }
 
 // Settings headers use the shared non-bold, indented variant.
 @Composable
-private fun SettingsSectionHeader(text: String) {
+internal fun SettingsSectionHeader(text: String) {
     SectionHeader(
         text = text,
         bold = false,

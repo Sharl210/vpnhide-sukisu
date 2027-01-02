@@ -19,6 +19,9 @@ import android.net.NetworkInfo
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
+import dev.okhsunrog.vpnhide.networkBroadcastIntent
+import dev.okhsunrog.vpnhide.networkForType
+import dev.okhsunrog.vpnhide.registerPrivateNetworkReceiver
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** How a [NetworkViewSnapshot] is taken. */
@@ -107,56 +110,6 @@ internal fun captureNetworkView(
                 ),
                 options.expectHidden,
             ),
-        errors = errors,
-    )
-}
-
-/**
- * The synchronous half of the network view — every handle and the facts each
- * answers, the legacy type answers, the netId scan, and the invariants over
- * them — with no callback window, no PendingIntent and no Context. The app's
- * diagnostics run this as a self-test after the routing gate has confirmed the
- * VPN is up and this app is routed, so [expectHidden] is true and the
- * VPN-absence invariants apply. The push-path invariants come out
- * not-applicable (no callbacks captured); [checkNetworkCallbackVpn] guards
- * those separately without a second callback window.
- */
-internal fun captureSyncNetworkView(
-    cm: ConnectivityManager,
-    uid: Int,
-    expectHidden: Boolean,
-): NetworkViewSnapshot {
-    val errors = mutableListOf<String>()
-    val active = guard(errors, "activeNetwork") { cm.activeNetwork?.netId() }
-    val enumeration = guard(errors, "allNetworks") { cm.allNetworks.mapNotNull { it.netId() } }
-    val all = enumeration.orEmpty()
-    val sources = linkedMapOf<Int, MutableSet<String>>()
-    all.forEach { sources.getOrPut(it) { linkedSetOf() } += "all" }
-    active?.let { sources.getOrPut(it) { linkedSetOf() } += "active" }
-    val scanErrorsBefore = errors.size
-    val phantoms = if (enumeration != null) scanPhantoms(cm, all, DEFAULT_SCAN_BEYOND, errors) else emptyList()
-    val scanComplete = enumeration != null && errors.size == scanErrorsBefore
-    phantoms.forEach { sources.getOrPut(it) { linkedSetOf() } += "scan" }
-    val networks = sources.map { (netId, from) -> factsFor(cm, netId, from.toList(), errors) }
-    val legacy = captureLegacy(cm, errors)
-    val topologyStable = verifyTopology(cm, active, enumeration, errors)
-    val observed = NetworkViewObservations(active, enumeration, networks, legacy, phantoms, emptyList(), null, scanComplete, topologyStable)
-    return NetworkViewSnapshot(
-        uid = uid,
-        packageName = "self",
-        sdk = Build.VERSION.SDK_INT,
-        capturedAt = isoNow(),
-        captureMs = 0,
-        expectHidden = expectHidden,
-        activeNetwork = active,
-        boundNetwork = null,
-        allNetworks = all,
-        networks = networks,
-        legacy = legacy,
-        phantomNetworks = phantoms,
-        callbacks = emptyList(),
-        pendingIntent = null,
-        invariants = evaluateNetworkView(observed, expectHidden),
         errors = errors,
     )
 }
@@ -265,15 +218,11 @@ private fun captureLegacy(
                 guard(errors, "getNetworkInfo($name)") { cm.getNetworkInfo(type)?.let(::infoFacts) }
             },
         allNetworkInfo = guard(errors, "allNetworkInfo") { cm.allNetworkInfo.map(::infoFacts) }.orEmpty(),
-        networkForType = LEGACY_TYPES.mapValues { (name, type) -> guard(errors, "getNetworkForType($name)") { networkForType(cm, type) } },
+        networkForType =
+            LEGACY_TYPES.mapValues { (name, type) ->
+                guard(errors, "getNetworkForType($name)") { cm.networkForType(type)?.netId() }
+            },
     )
-
-// ConnectivityManager.getNetworkForType is hidden but public; a refusal surfaces
-// in `errors` through the guard rather than as a fake null answer.
-private fun networkForType(
-    cm: ConnectivityManager,
-    type: Int,
-): Int? = (ConnectivityManager::class.java.getMethod("getNetworkForType", Integer.TYPE).invoke(cm, type) as? Network)?.netId()
 
 private fun scanPhantoms(
     cm: ConnectivityManager,
@@ -360,7 +309,7 @@ private fun captureCallbacks(
     try {
         Thread.sleep(captureMs)
     } finally {
-        registered.forEach { runCatching { cm.unregisterNetworkCallback(it) } }
+        registered.forEach { val _ = runCatching { cm.unregisterNetworkCallback(it) } }
     }
     return sink.sortedBy { it.tMs }
 }
@@ -375,7 +324,7 @@ private fun capturePendingIntent(
     val receiver = networkExtraReceiver(mapOf(LISTEN_INTENT_ACTION to listenNetIds, REQUEST_INTENT_ACTION to requestNetIds))
     val intents = mutableListOf<PendingIntent>()
     return try {
-        registerNotExported(
+        registerPrivateNetworkReceiver(
             context,
             receiver,
             IntentFilter().apply {
@@ -383,9 +332,9 @@ private fun capturePendingIntent(
                 addAction(REQUEST_INTENT_ACTION)
             },
         )
-        val listen = broadcastIntent(context, LISTEN_INTENT_ACTION, 0).also(intents::add)
+        val listen = networkBroadcastIntent(context, LISTEN_INTENT_ACTION, 0).also(intents::add)
         cm.registerNetworkCallback(listenAnyRequest(), listen)
-        val request = broadcastIntent(context, REQUEST_INTENT_ACTION, 1).also(intents::add)
+        val request = networkBroadcastIntent(context, REQUEST_INTENT_ACTION, 1).also(intents::add)
         cm.requestNetwork(internetAnyRequest(), request)
         Thread.sleep(captureMs)
         PendingIntentResult(registered = true, netIds = listenNetIds.distinct(), requestNetIds = requestNetIds.distinct())
@@ -398,10 +347,10 @@ private fun capturePendingIntent(
         )
     } finally {
         intents.forEach { pi ->
-            runCatching { cm.unregisterNetworkCallback(pi) }
-            runCatching { pi.cancel() }
+            val _ = runCatching { cm.unregisterNetworkCallback(pi) }
+            val _ = runCatching { pi.cancel() }
         }
-        runCatching { context.unregisterReceiver(receiver) }
+        val _ = runCatching { context.unregisterReceiver(receiver) }
     }
 }
 
@@ -423,26 +372,3 @@ private fun networkExtraReceiver(sinks: Map<String, MutableList<Int>>): Broadcas
             sinks[intent.action]?.add(netId)
         }
     }
-
-private fun broadcastIntent(
-    context: Context,
-    action: String,
-    requestCode: Int,
-): PendingIntent = PendingIntent.getBroadcast(context, requestCode, Intent(action).setPackage(context.packageName), pendingIntentFlags())
-
-private fun registerNotExported(
-    context: Context,
-    receiver: BroadcastReceiver,
-    filter: IntentFilter,
-) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-    } else {
-        context.registerReceiver(receiver, filter)
-    }
-}
-
-// ConnectivityService fills EXTRA_NETWORK into the intent, so it must be mutable.
-private fun pendingIntentFlags(): Int =
-    PendingIntent.FLAG_UPDATE_CURRENT or
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0

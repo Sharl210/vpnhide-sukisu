@@ -1,48 +1,58 @@
-# Install the Zygisk module
+# Switch to or from Zygisk
 
-Zygisk is the userspace native backend: it hooks libc **inside each target
-app's process**. Use it when no kernel backend fits your device. It's weaker
-than the kernel backends — see [Which native backend to use](choosing-native.md)
-before choosing it.
+[Install the APK and the full Core ZIP](first-install.md) once. Both Zygisk
+libraries are included. Switching the Native backend takes a device restart.
+You can leave the ZIP and the other modules in your root manager alone.
 
-## What to expect
+## When to use Zygisk
 
-- **Raw `svc` syscalls bypass it.** An app that issues syscalls directly, skipping
-  libc, isn't filtered. Kernel backends (kmod / KPM) don't have this gap.
-- **Banking and payment apps may detect it.** The hooks live in the app's own
-  process, which some anti-tamper SDKs notice. For those apps, leave **Native
-  off** and rely on the Java layer — turning Native on can make them *more*
-  suspicious, not less. The Dashboard shows the same warning.
+Prefer a compatible kernel backend. The Zygisk backend runs libc hooks inside
+selected apps. Games and banking apps can detect injected code, and direct
+system calls can bypass these hooks. A compatible Zygisk provider must already
+be running. Keep it enabled for the Java layer, including when using kmod,
+KPM or Builtin.
 
-If your kernel supports kmod or KPM, prefer one of those; the Dashboard will
-tell you.
+NyaZygisk 2.7.2 was tested on Android 17 with KernelSU Next and Vector.
+It shares the module ID `zygisksu` with NeoZygisk 2.4. Installing either
+one over the other replaces the provider. Keep your current provider if it
+already works with VPN Hide.
 
-## Requirements
+## Switch backends
 
-- A **Zygisk implementation**: stock Magisk Zygisk, or ZygiskNext / NeoZygisk on
-  Magisk or KernelSU.
-- **LSPosed / Vector** is recommended alongside it for Java/Apps coverage.
-  Zygisk alone does not provide those roles.
+1. Open **Settings → Native backend (advanced)**.
+2. Select **Zygisk** and confirm the injection warning. Auto never selects
+   Zygisk on its own.
+3. Tap **Save**, restart the device and check the Dashboard. Until the restart
+   the current backend can still be running.
 
-## Steps
+To leave Zygisk, choose **Auto**, **kmod** or **KPM** on the same screen,
+save and restart. To return specifically to KPM, choose it directly. Core
+checks the chosen backend before making the change. Auto lets you leave even
+if there is no compatible alternative. In that case Native protection will
+be unavailable. The provider and other modules stay in place.
 
-1. Download `vpnhide-zygisk.zip` (the Dashboard names it).
-2. In your root manager, open **Modules → Install from storage** and pick the ZIP.
-3. **Reboot.**
-4. Pick target apps in the VPN Hide app.
-5. Open the **Dashboard**; the Native backend should read **Active**.
+After editing the rules for an app, force-stop and reopen that app so its
+new processes receive the change.
 
-## Applying changes
+## Updates and recovery
 
-Zygisk hooks are installed when the app process starts, so a config change takes
-effect the next time the app is launched fresh. **Force-stop** a target app and
-reopen it to apply — see [Set up hiding](configure-hiding.md). A reboot is needed
-only to install, update, disable or remove the module itself; changing targets
-or hooks never needs one.
+On the Dashboard, **Java** and **Core** show the results of their respective
+checks. Tap **Core** to see whether Zygisk reported installing hooks in the
+test process. If the test detects a VPN and the report is missing, check the
+provider. A missing report alone does not mean that the VPN is visible.
 
-The module takes its targets from `targets.txt` in its module folder. Save
-rewrites that file from the saved configuration (so do every boot and a fresh
-start of VPN Hide), and the module reads it anew in every app process it is
-injected into. Apps are listed there by UID, so after reinstalling a target app
-tap Save again before force-stopping it; see
-[When changes take effect](saving-applying.md).
+The Java hooks run in an Android system process. All Java checks can pass
+even when Zygisk modules fail to load in apps. If the test detects the VPN
+without a hook report, check whether modules are allowed to load in VPN Hide.
+
+We reproduced this on **Android 17 with ReZygisk build 515**. Check the build
+number in your root manager. Several builds share version 1.0.0. Update
+ReZygisk to a build with Android 17 support and restart your device. If Java
+also fails, check that your Zygisk provider is enabled. If the problem
+persists, [collect a report](collect-report.md).
+
+Install an updated full Core ZIP through your root manager. Core prepares
+the new libraries if you selected Zygisk. Restart the device. If you disabled
+the Zygisk provider in Magisk and Core became unavailable, restore the
+provider and restart first. If an update or migration is refused, keep the
+existing installation and check the message in the app.

@@ -1,50 +1,64 @@
 # Which native backend to use
 
-The **native** backend hides the VPN from code that goes below the Java
-framework — direct syscalls, `getifaddrs()`, netlink, `/proc/net`. There are a
-few implementations of that same job. You install **exactly one**; the Dashboard
-recommends the right one for your device and gives you its download name.
+Native hiding covers detection below the Java framework, including libc, direct
+syscalls, netlink and `/proc/net`. Install the app and the **full `vpnhide-core.zip`
+from the same build**. Core includes the backend payloads and selects a compatible
+implementation automatically.
+
+**Prefer a compatible kernel backend.** Zygisk hooks run inside app processes;
+banking, anti-fraud and other protected apps may detect the provider or injected
+code and refuse to work. Zygisk is a last-resort alternative with reduced coverage, not the
+recommended starting point. A kernel backend does not guarantee invisibility or
+hide an installed Zygisk provider or root. Direct syscalls can bypass libc hooks.
 
 ## The choices
 
-- **Kernel module (Kmod)** — the default and most-tested backend. Hooks in
-  kernel space, so it's invisible to anti-tamper checks that read the app's own
-  memory. Needs a GKI kernel, and you install the ZIP matching your kernel's GKI
-  generation. See [Install the kernel module](kmod-install.md).
-- **KPM** — the same kernel-level hiding for kernels the `.ko` **can't** serve:
-  old or non-GKI kernels, vendor kernels with no source, or kernels that reject
-  unsigned modules. One universal module, but it needs a KernelPatch runtime.
-  See [Install the KPM backend](kpm-install.md).
-- **Zygisk** — a userspace fallback that hooks libc inside each target process.
-  Works without a compatible kernel, but it's weaker: raw `svc` syscalls bypass
-  it, and banking/payment apps may detect its in-process hooks. Use it when no
-  kernel backend fits your device. See [Install the Zygisk module](zygisk-install.md).
-- **Built-in (advanced, self-built kernels)** — an integration path for people
-  compiling their own kernel with the project's patches. Ready-made kernels are
-  not currently a supported distribution option. This is not a ZIP that adds
-  support to a stock kernel. See the [developer integration guide](https://github.com/okhsunrog/vpnhide/tree/main/builtin).
-  A self-built integration also needs its matching companion/activator to deliver
-  configuration. A detected driver alone does not prove configuration is applied.
+- **Built-in:** Core uses a compatible VPN Hide driver already integrated into
+  your kernel. Installing Core does not add this driver to a stock kernel.
+- **Kernel module (Kmod):** Core selects a compatible bundled `.ko` using kernel
+  evidence. See [the kernel-module guide](kmod-install.md).
+- **KPM:** a bundled kernel backend requiring a working authenticated KernelPatch
+  runtime. See [KPM requirements](kpm-install.md).
+- **Zygisk:** a bundled userspace alternative requiring a compatible Zygisk provider.
+  Direct syscalls can bypass libc hooks. See [Zygisk requirements](zygisk-install.md).
+
+Java/LSPosed and Native cover different paths. The Apps role needs Java/LSPosed;
+Ports is part of Core. See [Detection vectors](detection-vectors.md).
 
 ## Keep one native backend
 
-Install one native backend. The app's choice of an activator does **not** guarantee
-that every other installed backend has stopped hooking. In particular, leftover
-Zygisk hooks can still run inside app processes.
-
-Kernel loaders check for conflicting backends and may refuse to load. These guards
-are not a reason to keep conflicting installations: remove the redundant component
-and reboot. Never force `.ko` and KPM to run together; they hook the same kernel
-functions and can freeze the device. With a self-built Built-in kernel, do not add
-`.ko` or KPM on top; keep the companion matching that integration.
-
-**Java** and **Native** cover different detection paths. Both are recommended for
-broader coverage, but a single layer can be used with reduced coverage. The Apps
-role needs Java/LSPosed. See [Detection vectors](detection-vectors.md).
+Core keeps native backends mutually exclusive. All alternatives inside the
+universal Core ZIP belong together; their presence is not a conflict. Old separate
+VPN Hide modules or an independently loaded backend may need migration. Follow
+Core's recovery guidance and keep your configuration and working installation
+until the replacement is prepared and verified. Do not load kernel payloads by hand.
 
 ## Let the Dashboard pick
 
-You don't have to decide by hand. Open the **Dashboard**: it detects your kernel
-and recommends kmod, KPM, or Zygisk, with the exact file name to download from
-the release. If a recommended backend won't load, the Dashboard says why and
-what to try instead.
+Core makes the selection; the Dashboard shows selection, application and retained
+diagnostic evidence. Missing compatibility or incomplete coverage remains visible.
+A backend being present is not proof that protection works. See
+[Installed but not active](module-not-active.md).
+
+## Advanced kernel choice
+
+In **Settings → Native backend (advanced)**, choose Auto, Kmod, KPM or Zygisk
+and tap **Save**. Core checks that the choice can handle your settings. An
+accepted change of backend takes effect after you restart the device yourself.
+
+A compatible Built-in driver is part of the current kernel. Core uses it
+automatically. If you had selected a different backend, the app shows that
+Built-in is active and keeps your choice for a later kernel. You can clear the
+saved preference by choosing Auto.
+
+After Built-in, Auto keeps the previous Kmod or KPM backend if it still works
+with the current kernel and settings. For a fresh selection, Auto prefers
+Kmod and considers KPM only when its required runtime is already set up.
+If Auto can confirm that a failed attempt left nothing running, it can try
+the other compatible kernel backend once. If the result is uncertain, Core stops.
+Manual choices stay fixed.
+
+Zygisk requires
+explicit confirmation of its injection and detection risks. Preparing its
+files does not confirm protection. You can decline a migration offer and
+keep the current Zygisk setup.

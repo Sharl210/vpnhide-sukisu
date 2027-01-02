@@ -1,12 +1,15 @@
 package dev.okhsunrog.vpnhide
 
-import dev.okhsunrog.vpnhide.diagnostics.LayerStatus
+import dev.okhsunrog.vpnhide.diagnostics.AutonomousZygiskInfo
 import dev.okhsunrog.vpnhide.settings.FilesystemHidingState
 import dev.okhsunrog.vpnhide.settings.FilesystemHidingStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.vpnhide_core_ffi.CoreDiagnosticVerdict as Verdict
+import uniffi.vpnhide_core_ffi.CoreNativeSetupHealth as Setup
+import uniffi.vpnhide_core_ffi.CoreZygiskHookStatus as Hooks
 
 /**
  * The dashboard's guard list, which used to be ~290 lines inline in
@@ -16,170 +19,113 @@ import org.junit.Test
  * These assert the decision only. Wording lives in `DashboardIssueRender.kt` and
  * is the half that still needs a device.
  */
-class DashboardIssuesTest {
+internal class DashboardIssuesTest : DashboardIssuesFixture() {
     // ── Fixtures — a healthy device, so each test states only its own deviation ──
-
-    @Test
-    fun `live builtin warns about redundant kmod and missing companion`() {
-        val redundant = moduleFacts(kmod = installed(active = false), builtin = installed())
-        assertTrue(dashboardIssues(facts(modules = redundant)).contains(DashboardIssue.RedundantKmodWithBuiltin))
-        val missing = moduleFacts(kmod = installed(active = false)).copy(builtinKernelPresent = true)
-        assertTrue(dashboardIssues(facts(modules = missing)).contains(DashboardIssue.BuiltinCompanionMissing))
-    }
-
-    private val bootId = "boot-1"
-
-    private fun installed(
-        version: String? = "1.2.5",
-        active: Boolean = true,
-    ) = ModuleState.Installed(version = version, active = active)
-
-    private fun moduleFacts(
-        kmod: ModuleState = installed(),
-        kpm: ModuleState = ModuleState.NotInstalled,
-        zygisk: ModuleState = ModuleState.NotInstalled,
-        ports: ModuleState = ModuleState.NotInstalled,
-        builtin: ModuleState = ModuleState.NotInstalled,
-        kmodProblem: ModuleProblem? = null,
-        pendingReboot: Set<FlashableModuleKind> = emptySet(),
-        standaloneKpm: Boolean = false,
-        kpmLoadStatus: KpmLoadStatus = kpmStatus(),
-        mismatches: List<ModuleMismatch> = emptyList(),
-    ): ModuleFacts {
-        val backends = NativeBackendStates(kmod = kmod, kpm = kpm, zygisk = zygisk, builtin = builtin)
-        return ModuleFacts(
-            kmod = ModuleFact(kmod, kmodProblem, FlashableModuleKind.Kmod in pendingReboot),
-            builtin = ModuleFact(builtin, null, FlashableModuleKind.Builtin in pendingReboot),
-            kpm = ModuleFact(kpm, null, FlashableModuleKind.Kpm in pendingReboot),
-            zygisk = ModuleFact(zygisk, null, FlashableModuleKind.Zygisk in pendingReboot),
-            ports = ModuleFact(ports, null, FlashableModuleKind.Ports in pendingReboot),
-            backends = backends,
-            nativeBackend = displayNativeBackend(backends),
-            standaloneKpm = standaloneKpm,
-            kpmLoadStatus = kpmLoadStatus,
-            kmodLoadStatus = null,
-            currentBootId = bootId,
-            mismatches = mismatches,
-        )
-    }
-
-    private fun kpmStatus(
-        reason: KpmFailureReason = KpmFailureReason.Ok,
-        loaded: Boolean? = true,
-        boot: String? = bootId,
-    ) = KpmLoadStatus(
-        timestamp = null,
-        bootId = boot,
-        unameR = null,
-        runtime = KpmRuntime.Apatch,
-        loaded = loaded,
-        filesystemHiding = null,
-        reason = reason,
-        detail = null,
-    )
-
-    private fun facts(
-        modules: ModuleFacts = moduleFacts(),
-        lsposed: LsposedState = LsposedState.Active(version = "1.2.5", targetCount = 3),
-        framework: LsposedFramework = LsposedFramework.Installed(disabled = false),
-        config: LsposedConfig? = null,
-        brokenFields: String? = null,
-        installFailures: String? = null,
-        targets: TargetCounts = TargetCounts(lsposed = 3, native = 3, ports = 0),
-        environment: EnvironmentFacts = environment(),
-        protection: ProtectionFacts = protection(),
-        kernelRecommendation: NativeInstallRecommendation? = null,
-        appVersion: String = "1.2.5",
-        developer: DeveloperFlags = DeveloperFlags(),
-    ) = DashboardFacts(
-        modules = modules,
-        lsposed =
-            LsposedFacts(
-                state = lsposed,
-                framework = framework,
-                config = config,
-                brokenFields = brokenFields,
-                installFailures = installFailures,
-                aospSdkLabel = "35",
-            ),
-        targets = targets,
-        environment = environment,
-        protection = protection,
-        kernelRecommendation = kernelRecommendation,
-        appVersion = appVersion,
-        developer = developer,
-    )
-
-    private fun environment(
-        selinuxPermissive: Boolean = false,
-        selfProfileCount: Int = 1,
-        debugLoggingOn: Boolean = false,
-        filesystemHiding: FilesystemHidingState = FilesystemHidingState(FilesystemHidingStatus.Disabled),
-        portsApply: PortsApplyProblem? = null,
-    ) = EnvironmentFacts(
-        selinuxPermissive = selinuxPermissive,
-        selfProfileCount = selfProfileCount,
-        debugLoggingOn = debugLoggingOn,
-        filesystemHiding = filesystemHiding,
-        portsApply = portsApply,
-    )
-
-    private fun protection(
-        check: ProtectionCheck = ProtectionCheck.Checked(clean, clean),
-        gap: PartialHookGap? = null,
-    ) = ProtectionFacts(
-        check = check,
-        report = null,
-        partialHookGap = gap,
-        installedOptionalHooks = emptySet(),
-    )
-
-    private fun recommendation(
-        backend: NativeBackendId,
-        kpatchRuntime: Boolean = false,
-    ) = NativeInstallRecommendation(
-        androidVersion = "Android 15",
-        kernelVersion = "6.1.0",
-        kernelBranch = "android14",
-        recommended = backend,
-        recommendedArtifact = "vpnhide-kmod-android14-6.1.zip",
-        recommendedGkiVariant = "android14-6.1",
-        kpatchRuntimeAvailable = kpatchRuntime,
-    )
-
-    private companion object {
-        val clean = LayerStatus.Active(hidden = 6, leaks = 0)
-        val leaking = LayerStatus.Active(hidden = 4, leaks = 2)
-    }
-
-    private inline fun <reified T : DashboardIssue> List<DashboardIssue>.has(): Boolean = any { it is T }
-
-    // ── A healthy device says nothing ──
 
     @Test
     fun `a fully working setup produces no issues at all`() {
         assertEquals(emptyList<DashboardIssue>(), dashboardIssues(facts()))
     }
 
-    // ── Native presence ──
-
     @Test
-    fun `no native backend installed is reported`() {
-        val issues = dashboardIssues(facts(modules = moduleFacts(kmod = ModuleState.NotInstalled)))
-        assertTrue(issues.has<DashboardIssue.NoNativeBackend>())
+    fun `actionable native setup issues match the current Core reason and clear on recovery`() {
+        val initial = facts()
+        val zygisk = initial.copy(nativeSetup = Setup.ZYGISK_UNCONFIRMED)
+        val kpm = initial.copy(nativeSetup = Setup.KPM_INVENTORY_UNAVAILABLE)
+        assertEquals(listOf(DashboardIssue.ZygiskUnconfirmed), dashboardIssues(zygisk))
+        assertEquals(listOf(DashboardIssue.KpmInventoryUnavailable), dashboardIssues(kpm))
+        val noManager = initial.copy(nativeSetup = Setup.KPM_MANAGEMENT_UNAVAILABLE)
+        assertEquals(listOf(DashboardIssue.KpmManagementUnavailable), dashboardIssues(noManager))
+        assertEquals(
+            listOf(DashboardIssue.StandaloneMigrationRequired),
+            dashboardIssues(noManager.copy(standaloneMigrationRequired = true)),
+        )
+        assertEquals(listOf(DashboardIssue.StandaloneMigrationRequired), dashboardIssues(kpm.copy(standaloneMigrationRequired = true)))
+        for (setup in listOf(null, Setup.SETUP_READY, Setup.NO_SELECTION, Setup.DELIVERY_PENDING)) {
+            assertTrue(dashboardIssues(zygisk.copy(nativeSetup = setup)).isEmpty())
+        }
     }
 
     @Test
-    fun `a standalone KPM zip replaces the missing-native error rather than joining it`() {
+    fun `a pending choice supersedes manual removal advice for standalone Ports`() {
+        val normal = facts()
+        val old = normal.copy(environment = normal.environment.copy(obsoleteModules = listOf("vpnhide_ports")))
+        assertEquals(listOf(DashboardIssue.ObsoleteModulesInstalled(listOf("vpnhide_ports"))), dashboardIssues(old))
+        assertEquals(
+            listOf(DashboardIssue.StandaloneMigrationRequired),
+            dashboardIssues(old.copy(standaloneMigrationRequired = true)),
+        )
+    }
+
+    @Test
+    fun `only current native leaks with a missing worker heartbeat suggest checking the provider`() {
+        val base = sampleAutonomousDiagnosticInfo()
+
+        fun issues(
+            status: Hooks? = Hooks.MISSING,
+            native: Verdict = Verdict.LEAKED,
+            stale: Boolean = false,
+            joined: Boolean = true,
+            setup: Setup = Setup.SETUP_READY,
+        ): List<DashboardIssue> {
+            val evidence =
+                base.copy(
+                    rootJoined = joined,
+                    current = !stale,
+                    run = requireNotNull(base.run).copy(stale = stale, zygisk = status?.let { AutonomousZygiskInfo(it, null, null, null) }),
+                    assessment = requireNotNull(base.assessment).copy(nativeVerdict = native),
+                )
+            val snapshot = ProtectionFacts(ProtectionCheck.Autonomous(evidence))
+            return dashboardIssues(facts(protection = snapshot).copy(nativeSetup = setup))
+        }
+
+        assertEquals(listOf(DashboardIssue.ZygiskUnconfirmed), issues())
+        assertEquals(listOf(DashboardIssue.ZygiskHooksFailed), issues(Hooks.FAILED))
+        assertEquals(listOf(DashboardIssue.ZygiskHooksFailed), issues(Hooks.PARTIAL))
+        assertEquals(listOf(DashboardIssue.ZygiskLeak), issues(Hooks.INSTALLED))
+        assertTrue(issues(null).isEmpty())
+        assertTrue(issues(stale = true).isEmpty())
+        assertTrue(issues(joined = false).isEmpty())
+        assertTrue(issues(setup = Setup.DELIVERY_PENDING).isEmpty())
+        // The sample still has an unrelated Java leak.
+        assertTrue(issues(native = Verdict.PROVEN).isEmpty())
+        assertTrue(issues(native = Verdict.UNVERIFIED).isEmpty())
+        assertTrue(issues(Hooks.PARTIAL, Verdict.PROVEN).isEmpty())
+    }
+
+    @Test
+    fun `successful Java checks narrow the missing app report advice only on the exact provider build`() {
+        val base = sampleAutonomousDiagnosticInfo()
+        val checks = requireNotNull(base.assessment).copy(nativeVerdict = Verdict.LEAKED, frameworkVerdict = Verdict.PROVEN)
+        val heartbeat = AutonomousZygiskInfo(Hooks.MISSING, null, null, null)
+        val evidence = base.copy(run = requireNotNull(base.run).copy(zygisk = heartbeat), assessment = checks)
+        val active =
+            facts(protection = ProtectionFacts(ProtectionCheck.Autonomous(evidence))).copy(nativeSetup = Setup.SETUP_READY)
+        val known = active.copy(modules = active.modules.copy(reZygisk515Android17 = true))
+        assertEquals(listOf(DashboardIssue.ZygiskAppUnconfirmed), dashboardIssues(active))
+        assertEquals(listOf(DashboardIssue.ReZygisk515Android17), dashboardIssues(known))
+        assertEquals("rezygisk_515_android17", dashboardIssues(known).single().toReason().kind)
+        val passed = evidence.copy(assessment = checks.copy(nativeVerdict = Verdict.PROVEN))
+        assertTrue(dashboardIssues(known.copy(protection = ProtectionFacts(ProtectionCheck.Autonomous(passed)))).isEmpty())
+        val unknown = evidence.copy(assessment = checks.copy(frameworkVerdict = Verdict.UNVERIFIED))
+        val setup = known.copy(protection = ProtectionFacts(ProtectionCheck.Autonomous(unknown)))
+        assertEquals(listOf(DashboardIssue.ZygiskUnconfirmed), dashboardIssues(setup))
+    }
+
+    // ── Native presence ──
+
+    @Test
+    fun `a hand-loaded KPM is a normal native backend, not an install error`() {
         val issues =
             dashboardIssues(
-                facts(modules = moduleFacts(kmod = ModuleState.NotInstalled, standaloneKpm = true)),
+                facts(
+                    modules =
+                        moduleFacts(
+                            kmod = ModuleState.NotInstalled,
+                            kpm = ModuleState.Installed(version = null, active = true),
+                        ),
+                ),
             )
-
-        assertTrue(issues.has<DashboardIssue.KpmStandaloneInstall>())
-        // Both would be telling the user to install a native backend; the specific
-        // diagnosis wins.
-        assertFalse(issues.has<DashboardIssue.NoNativeBackend>())
     }
 
     // ── LSPosed ──
@@ -273,124 +219,20 @@ class DashboardIssuesTest {
         assertTrue(failuresOnly.has<DashboardIssue.LsposedInstallFailures>())
     }
 
-    // ── Module versions ──
-
     @Test
-    fun `an older module is offered for download, a newer one is not`() {
-        val older =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            mismatches = listOf(ModuleMismatch(FlashableModuleKind.Zygisk, "1.2.0", "1.2.5")),
-                        ),
-                ),
-            ).filterIsInstance<DashboardIssue.ModuleVersionMismatch>().single()
-        val newer =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            mismatches = listOf(ModuleMismatch(FlashableModuleKind.Zygisk, "1.3.0", "1.2.5")),
-                        ),
-                ),
-            ).filterIsInstance<DashboardIssue.ModuleVersionMismatch>().single()
-
-        assertEquals("vpnhide-zygisk.zip", older.downloadArtifact)
-        // The app is the lagging side here — re-flashing the module fixes nothing.
-        assertEquals(null, newer.downloadArtifact)
+    fun `different APK and Core builds and legacy versions never suggest an upgrade`() {
+        listOf("2.0.0", "2.0.2", null).forEach { version ->
+            val issues =
+                dashboardIssues(
+                    facts(
+                        modules = moduleFacts(ports = installed(version), kmod = installed("1.0.0")),
+                        lsposed = LsposedState.Active(version = "2.0.1", targetCount = 3),
+                        appVersion = "2.0.1",
+                    ),
+                )
+            assertTrue(issues.isEmpty())
+        }
     }
-
-    @Test
-    fun `an outdated kmod is offered the kernel's own variant`() {
-        val issue =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            mismatches = listOf(ModuleMismatch(FlashableModuleKind.Kmod, "1.2.0", "1.2.5")),
-                        ),
-                    kernelRecommendation = recommendation(NativeBackendId.Kmod),
-                ),
-            ).filterIsInstance<DashboardIssue.ModuleVersionMismatch>().single()
-
-        assertEquals("vpnhide-kmod-android14-6.1.zip", issue.downloadArtifact)
-    }
-
-    // ── Backend choice ──
-
-    @Test
-    fun `a zygisk-only install is nudged towards kmod`() {
-        val issues =
-            dashboardIssues(
-                facts(
-                    modules = moduleFacts(kmod = ModuleState.NotInstalled, zygisk = installed()),
-                    kernelRecommendation = recommendation(NativeBackendId.Kmod),
-                ),
-            )
-
-        assertEquals(
-            SuggestedBackend.Kmod,
-            issues.filterIsInstance<DashboardIssue.BetterBackendAvailable>().single().backend,
-        )
-    }
-
-    @Test
-    fun `KPM is only suggested when a KPatch runtime is already there`() {
-        fun issuesWith(kpatchRuntime: Boolean) =
-            dashboardIssues(
-                facts(
-                    modules = moduleFacts(kmod = ModuleState.NotInstalled, zygisk = installed()),
-                    kernelRecommendation = recommendation(NativeBackendId.Kpm, kpatchRuntime = kpatchRuntime),
-                ),
-            )
-
-        assertTrue(issuesWith(kpatchRuntime = true).has<DashboardIssue.BetterBackendAvailable>())
-        // Otherwise the nudge means "install two more things" — too pushy for a hint.
-        assertFalse(issuesWith(kpatchRuntime = false).has<DashboardIssue.BetterBackendAvailable>())
-    }
-
-    @Test
-    fun `two live kernel backends are an error, kernel plus zygisk only a warning`() {
-        val twoKernel =
-            dashboardIssues(facts(modules = moduleFacts(kmod = installed(), kpm = installed())))
-        val kernelAndZygisk =
-            dashboardIssues(facts(modules = moduleFacts(kmod = installed(), zygisk = installed())))
-
-        assertTrue(twoKernel.has<DashboardIssue.NativeConflictKernel>())
-        assertTrue(kernelAndZygisk.has<DashboardIssue.MultipleNativeActive>())
-    }
-
-    @Test
-    fun `an inactive second backend is not a conflict`() {
-        // Disabled modules keep their /data/adb/modules directory; only live ones
-        // can freeze the kernel.
-        val issues =
-            dashboardIssues(
-                facts(modules = moduleFacts(kmod = installed(), kpm = installed(active = false))),
-            )
-
-        assertFalse(issues.has<DashboardIssue.NativeConflictKernel>())
-        assertFalse(issues.has<DashboardIssue.MultipleNativeActive>())
-    }
-
-    @Test
-    fun `KPM dormant for a missing superkey is surfaced`() {
-        val issues =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            kpm = installed(active = false),
-                            kpmLoadStatus = kpmStatus(reason = KpmFailureReason.AwaitingSuperkey, loaded = false),
-                        ),
-                ),
-            )
-
-        assertTrue(issues.has<DashboardIssue.KpmAwaitingSuperkey>())
-    }
-
-    // ── Targets and ports ──
 
     @Test
     fun `an unconfigured install is guided, not alarmed`() {
@@ -399,7 +241,7 @@ class DashboardIssuesTest {
     }
 
     @Test
-    fun `ports installed with no observers is called out`() {
+    fun `ports with no observers is not an issue, core always provides it`() {
         val issues =
             dashboardIssues(
                 facts(
@@ -408,7 +250,7 @@ class DashboardIssuesTest {
                 ),
             )
 
-        assertTrue(issues.has<DashboardIssue.PortsNoObservers>())
+        assertTrue(issues.none { it is DashboardIssue.PortsRulesInactive })
     }
 
     @Test
@@ -485,73 +327,6 @@ class DashboardIssuesTest {
     // ── Module problems ──
 
     @Test
-    fun `a module problem and a pending reboot are mutually exclusive per module`() {
-        val problem = ModuleProblem.Kmod(KmodProblemKind.WrongVariant("old", "new", "x.zip"))
-        val issues =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            kmodProblem = problem,
-                            pendingReboot = setOf(FlashableModuleKind.Ports),
-                            ports = installed(),
-                        ),
-                ),
-            )
-
-        assertEquals(problem, issues.filterIsInstance<DashboardIssue.ModuleBroken>().single().problem)
-        assertEquals(
-            FlashableModuleKind.Ports,
-            issues.filterIsInstance<DashboardIssue.ModuleNeedsReboot>().single().kind,
-        )
-    }
-
-    // ── Protection ──
-
-    @Test
-    fun `a leaking owned vector is surfaced`() {
-        val issues = dashboardIssues(facts(protection = protection(ProtectionCheck.Checked(leaking, clean))))
-        assertTrue(issues.has<DashboardIssue.ChecksFailed>())
-    }
-
-    @Test
-    fun `a blocked or failed run makes no leak claim`() {
-        assertFalse(
-            dashboardIssues(facts(protection = protection(ProtectionCheck.Failed)))
-                .has<DashboardIssue.ChecksFailed>(),
-        )
-    }
-
-    @Test
-    fun `a partial hook gap with no measured report stays quiet`() {
-        // No report means nothing was measured, so nothing is known to leak. The
-        // alarming banner needs evidence — it fails closed rather than warning on
-        // a gap the native/SELinux layers may well cover. The "partial" fact still
-        // shows structurally on the backend card; this banner does not.
-        val issues =
-            dashboardIssues(
-                facts(protection = protection(gap = PartialHookGap(installed = 7, expected = 9, missing = emptyList()))),
-            )
-
-        assertFalse(issues.has<DashboardIssue.PartialHooks>())
-    }
-
-    @Test
-    fun `a version mismatch is informational while everything passes and a warning once it does not`() {
-        fun mismatchFor(check: ProtectionCheck) =
-            dashboardIssues(
-                facts(
-                    lsposed = LsposedState.Active(version = "1.2.0", targetCount = 3),
-                    appVersion = "1.2.5",
-                    protection = protection(check),
-                ),
-            ).filterIsInstance<DashboardIssue.LsposedVersionMismatch>().single()
-
-        assertFalse(mismatchFor(ProtectionCheck.Checked(clean, clean)).degraded)
-        assertTrue(mismatchFor(ProtectionCheck.Checked(leaking, clean)).degraded)
-    }
-
-    @Test
     fun `inactive hooks cannot produce a version mismatch`() {
         // Nothing is running, so there is no running version to disagree with.
         assertFalse(
@@ -561,9 +336,7 @@ class DashboardIssuesTest {
     }
 
     @Test
-    fun `a dev rebuild on the same base still counts as a running-hook mismatch`() {
-        // The hook only swaps on reboot, so a reinstall off the same release is
-        // exactly the skew worth reporting — the compare is on the full version.
+    fun `a dev rebuild on the same base still counts when the running hooks differ`() {
         assertTrue(
             dashboardIssues(
                 facts(
@@ -575,29 +348,44 @@ class DashboardIssuesTest {
     }
 
     @Test
-    fun `ignoreVersionMismatch drops every version notice, module and hook alike`() {
+    fun `a current matching hook measurement avoids a reboot notice after a UI only update`() {
+        val info = sampleAutonomousDiagnosticInfo()
+        val run = requireNotNull(info.run)
+        val hooks = requireNotNull(run.frameworkAttribution).copy(hookSourceSha256 = BuildConfig.HOOK_SOURCE_SHA256)
+        val current = info.copy(run = run.copy(frameworkAttribution = hooks))
+
+        fun notice(input: dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticInfo): Boolean =
+            dashboardIssues(
+                facts(
+                    appVersion = "1.2.6",
+                    protection = ProtectionFacts(ProtectionCheck.Autonomous(input)),
+                ),
+            ).has<DashboardIssue.LsposedVersionMismatch>()
+
+        assertFalse(notice(current))
+        assertTrue(notice(info))
+        assertTrue(notice(current.copy(current = false)))
+        assertTrue(notice(current.copy(rootJoined = false)))
+        assertTrue(notice(current.copy(run = null)))
+        assertTrue(notice(current.copy(run = run.copy(stale = true, frameworkAttribution = hooks))))
+        assertTrue(notice(current.copy(run = run.copy(frameworkAttribution = null))))
+        assertTrue(notice(current.copy(run = run.copy(frameworkAttribution = hooks.copy(session = run.session + 1)))))
+        val previous = run.copy(bootId = "old", frameworkAttribution = hooks.copy(bootId = "old"))
+        assertTrue(notice(current.copy(run = previous)))
+    }
+
+    @Test
+    fun `ignoreVersionMismatch drops the hook version notice`() {
         fun issuesWith(ignore: Boolean) =
             dashboardIssues(
                 facts(
-                    modules =
-                        moduleFacts(
-                            mismatches =
-                                listOf(
-                                    ModuleMismatch(FlashableModuleKind.Zygisk, "1.2.5", "1.3.0"),
-                                    ModuleMismatch(FlashableModuleKind.Ports, "1.2.5", "1.3.0"),
-                                ),
-                        ),
                     lsposed = LsposedState.Active(version = "1.2.5-268-g96631d53", targetCount = 3),
                     appVersion = "1.3.0",
                     developer = DeveloperFlags(ignoreVersionMismatch = ignore),
                 ),
             )
 
-        // The base versions genuinely differ here (1.2.5 vs 1.3.0), which is why
-        // comparing base versions only was never enough to quiet this down.
-        assertTrue(issuesWith(ignore = false).has<DashboardIssue.ModuleVersionMismatch>())
         assertTrue(issuesWith(ignore = false).has<DashboardIssue.LsposedVersionMismatch>())
-        assertFalse(issuesWith(ignore = true).has<DashboardIssue.ModuleVersionMismatch>())
         assertFalse(issuesWith(ignore = true).has<DashboardIssue.LsposedVersionMismatch>())
     }
 
@@ -608,8 +396,7 @@ class DashboardIssuesTest {
                 facts(
                     modules =
                         moduleFacts(
-                            mismatches = listOf(ModuleMismatch(FlashableModuleKind.Zygisk, "1.2.5", "1.3.0")),
-                            pendingReboot = setOf(FlashableModuleKind.Ports),
+                            pendingReboot = setOf(FlashableModuleKind.Core),
                         ),
                     environment = environment(selinuxPermissive = true),
                     appVersion = "1.3.0",
@@ -624,47 +411,4 @@ class DashboardIssuesTest {
     }
 
     // ── Ordering ──
-
-    @Test
-    fun `issues come out in the order the dashboard shows them`() {
-        // The screen groups by severity but keeps emission order inside each group,
-        // so this order decides which error a user reads first. It used to be
-        // implied by the physical layout of one 290-line block.
-        val issues =
-            dashboardIssues(
-                facts(
-                    modules =
-                        moduleFacts(
-                            kmod = ModuleState.NotInstalled,
-                            zygisk = installed(),
-                            ports = installed(),
-                            mismatches = listOf(ModuleMismatch(FlashableModuleKind.Zygisk, "1.2.0", "1.2.5")),
-                            pendingReboot = setOf(FlashableModuleKind.Ports),
-                        ),
-                    lsposed = LsposedState.InstalledInactive("1.2.5"),
-                    framework = LsposedFramework.NotInstalled,
-                    config = LsposedConfig.ModuleNotConfigured,
-                    targets = TargetCounts(lsposed = 0, native = 0, ports = 0),
-                    environment = environment(selinuxPermissive = true, debugLoggingOn = true),
-                    protection = protection(ProtectionCheck.Checked(leaking, clean)),
-                    kernelRecommendation = recommendation(NativeBackendId.Kmod),
-                ),
-            )
-
-        assertEquals(
-            listOf(
-                // No NoNativeBackend: zygisk is installed, so the native layer exists.
-                "LsposedNotInstalled",
-                "ModuleVersionMismatch",
-                "NoTargets",
-                "PortsNoObservers",
-                "BetterBackendAvailable",
-                "DebugLoggingOn",
-                "SelinuxPermissive",
-                "ModuleNeedsReboot",
-                "ChecksFailed",
-            ),
-            issues.map { it::class.simpleName },
-        )
-    }
 }

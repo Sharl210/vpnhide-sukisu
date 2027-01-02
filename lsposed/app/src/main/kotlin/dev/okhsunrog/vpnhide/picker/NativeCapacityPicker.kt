@@ -2,6 +2,11 @@ package dev.okhsunrog.vpnhide.picker
 
 import android.content.res.Resources
 import dev.okhsunrog.vpnhide.R
+import dev.okhsunrog.vpnhide.toCore
+import uniffi.vpnhide_core_ffi.CoreNativePickerDecision
+import uniffi.vpnhide_core_ffi.CoreNativePolicyUsage
+import uniffi.vpnhide_core_ffi.previewNativePickerChange
+import uniffi.vpnhide_core_ffi.previewNativePickerSave
 
 internal fun nativeSelectionChangeError(
     current: List<AppEntry>,
@@ -10,10 +15,21 @@ internal fun nativeSelectionChangeError(
     selfPkg: String,
     resources: Resources,
 ): String? {
-    val currentUsage = nativeCapacityUsage(current, targets, selfPkg)
-    val candidateUsage = nativeCapacityUsage(candidate, targets, selfPkg)
-    return nativeCapacityIncreaseViolation(currentUsage, candidateUsage)?.run {
-        nativeCapacityMessage(resources)
+    val before = nativePickerConfig(current, targets, selfPkg)
+    val after = nativePickerConfig(candidate, targets, selfPkg)
+    return when (
+        val decision =
+            previewNativePickerChange(
+                before.toCore(),
+                after.toCore(),
+                targets.capacityBackends,
+                targets.packageUids.mapValues { (_, uids) -> uids.map(Int::toUInt) },
+                targets.nativeInventoryComplete,
+            )
+    ) {
+        CoreNativePickerDecision.Allowed -> null
+        CoreNativePickerDecision.InventoryUnavailable -> resources.getString(R.string.native_capacity_unavailable)
+        is CoreNativePickerDecision.Capacity -> decision.usage.message(resources)
     }
 }
 
@@ -23,9 +39,24 @@ internal fun nativeSelectionSaveError(
     selfPkg: String,
     resources: Resources,
 ): String? =
-    nativeCapacityUsage(entries, targets, selfPkg)
-        .takeIf { it.overflow > 0 }
-        ?.run { nativeCapacityMessage(resources) }
+    when (val decision = nativePickerSaveDecision(entries, targets, selfPkg)) {
+        is CoreNativePickerDecision.Capacity -> decision.usage.message(resources)
+
+        // Save still goes through fresh Core admission when accounting is unavailable.
+        CoreNativePickerDecision.Allowed, CoreNativePickerDecision.InventoryUnavailable -> null
+    }
+
+internal fun nativePickerSaveDecision(
+    entries: Collection<AppEntry>,
+    targets: TargetsSnapshot,
+    selfPkg: String,
+): CoreNativePickerDecision =
+    previewNativePickerSave(
+        nativePickerConfig(entries, targets, selfPkg).toCore(),
+        targets.capacityBackends,
+        targets.packageUids.mapValues { (_, uids) -> uids.map(Int::toUInt) },
+        targets.nativeInventoryComplete,
+    )
 
 internal fun AppEntry.toRoleSelection(): AppRoleSelection =
     AppRoleSelection(
@@ -40,27 +71,26 @@ internal fun AppEntry.toRoleSelection(): AppRoleSelection =
         portPolicy = portPolicy,
     )
 
-private fun nativeCapacityUsage(
+private fun nativePickerConfig(
     entries: Collection<AppEntry>,
     targets: TargetsSnapshot,
     selfPkg: String,
-): NativeTargetCapacityUsage {
-    val existingNativePackages =
-        targets.canonicalConfig
-            ?.apps
-            ?.filterValues { it.native.enabled }
-            ?.keys
-            ?: targets.nativeTargets
-    return nativeTargetCapacityUsage(
-        selfPkg = selfPkg,
-        selections = entries.map(AppEntry::toRoleSelection),
-        existingNativePackages = existingNativePackages,
-        packageUids = targets.packageUids,
-    )
-}
+) = buildCanonicalConfigForAppPickerSave(
+    debug = targets.canonicalConfig?.debug ?: false,
+    selfPkg = selfPkg,
+    selections = entries.map(AppEntry::toRoleSelection),
+    snapshot = targets,
+    partial = true,
+)
 
-private fun nativeCapacityMessage(resources: Resources): String =
-    resources.getString(
-        R.string.native_target_capacity_reached,
-        NATIVE_USER_UID_CAPACITY,
-    )
+private fun CoreNativePolicyUsage.message(resources: Resources): String =
+    if (targetUids > targetCapacity) {
+        resources.getString(
+            R.string.native_target_capacity_over,
+            targetUids.toLong(),
+            targetCapacity.toLong(),
+            (targetUids - targetCapacity).toLong(),
+        )
+    } else {
+        resources.getString(R.string.native_wire_capacity_over, wireBytes.toLong(), wireCapacity.toLong())
+    }

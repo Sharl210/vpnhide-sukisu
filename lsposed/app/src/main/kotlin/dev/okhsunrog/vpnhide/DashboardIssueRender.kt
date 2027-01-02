@@ -17,7 +17,6 @@ internal fun DashboardIssue.toMessage(
     res: Resources,
 ): DashboardMessage =
     when (this) {
-        is DashboardIssue.Native -> nativeMessage(res)
         is DashboardIssue.Lsposed -> lsposedMessage(context, res)
         is DashboardIssue.Module -> moduleMessage(res)
         is DashboardIssue.Target -> targetMessage(res)
@@ -33,9 +32,8 @@ private fun err(
 
 private fun warn(
     text: String,
-    downloadArtifact: String? = null,
     helpArticle: String? = null,
-) = DashboardMessage(DashboardMessageSeverity.WARNING, text, downloadArtifact = downloadArtifact, helpArticle = helpArticle)
+) = DashboardMessage(DashboardMessageSeverity.WARNING, text, helpArticle = helpArticle)
 
 private fun info(
     text: String,
@@ -43,11 +41,11 @@ private fun info(
     helpArticle: String? = null,
 ) = DashboardMessage(DashboardMessageSeverity.INFO, text, action, helpArticle = helpArticle)
 
-// Help article ids (see docs/help/manifest.json) an issue banner can link to,
-// so "Learn more" lands on the section that explains and fixes that issue.
-private object HelpArticle {
+// Offline guide destinations shared by setup banners and individual self-test results.
+internal object HelpArticle {
     const val CHOOSING_NATIVE = "choosing-native"
     const val KPM_INSTALL = "kpm-install"
+    const val ZYGISK_INSTALL = "zygisk-install"
     const val FIRST_INSTALL = "first-install"
     const val MODULE_NOT_ACTIVE = "module-not-active"
     const val UPDATING = "updating"
@@ -57,56 +55,10 @@ private object HelpArticle {
     const val WORK_PROFILES = "work-profiles"
     const val DETECTION_VECTORS = "detection-vectors"
     const val CHECK_RESULT_MEANINGS = "check-result-meanings"
+    const val SELF_TEST = "what-the-check-proves"
+    const val CONFIGURE_HIDING = "configure-hiding"
     const val COLLECT_REPORT = "collect-report"
 }
-
-private fun DashboardIssue.Native.nativeMessage(res: Resources): DashboardMessage =
-    when (this) {
-        DashboardIssue.KpmStandaloneInstall -> {
-            err(res.getString(R.string.dashboard_issue_kpm_standalone_install), "vpnhide-kpm.zip")
-        }
-
-        DashboardIssue.NoNativeBackend -> {
-            err(res.getString(R.string.dashboard_issue_no_native), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        is DashboardIssue.BetterBackendAvailable -> {
-            info(
-                res.getString(
-                    when (backend) {
-                        SuggestedBackend.Kmod -> R.string.dashboard_issue_kmod_capable_but_zygisk
-                        SuggestedBackend.Kpm -> R.string.dashboard_issue_kpm_capable_but_zygisk
-                    },
-                    artifact,
-                ),
-                helpArticle = HelpArticle.CHOOSING_NATIVE,
-            )
-        }
-
-        DashboardIssue.NativeConflictKernel -> {
-            err(res.getString(R.string.dashboard_issue_native_conflict_kernel), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        DashboardIssue.BuiltinCompanionMissing -> {
-            err(res.getString(R.string.dashboard_issue_builtin_companion_missing), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        DashboardIssue.RedundantKmodWithBuiltin -> {
-            warn(res.getString(R.string.dashboard_issue_redundant_kmod_builtin), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        DashboardIssue.MultipleNativeActive -> {
-            warn(res.getString(R.string.dashboard_issue_multiple_native), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        DashboardIssue.NativeConflictDeferred -> {
-            warn(res.getString(R.string.dashboard_issue_native_conflict_deferred), helpArticle = HelpArticle.CHOOSING_NATIVE)
-        }
-
-        DashboardIssue.KpmAwaitingSuperkey -> {
-            warn(res.getString(R.string.dashboard_issue_kpm_awaiting_superkey), helpArticle = HelpArticle.KPM_INSTALL)
-        }
-    }
 
 private fun DashboardIssue.Lsposed.lsposedMessage(
     context: Context,
@@ -154,22 +106,6 @@ private fun DashboardIssue.Lsposed.lsposedMessage(
 
 private fun DashboardIssue.Module.moduleMessage(res: Resources): DashboardMessage =
     when (this) {
-        is DashboardIssue.ModuleVersionMismatch -> {
-            // A version gap is a warning: the modules keep working, the user just
-            // needs to update the lagging side.
-            warn(
-                buildModuleVersionIssue(
-                    res = res,
-                    kind = mismatch.kind,
-                    moduleVersion = mismatch.moduleVersion,
-                    appVersion = mismatch.appVersion,
-                    recommendedArtifact = recommendedArtifact,
-                ),
-                downloadArtifact = downloadArtifact,
-                helpArticle = HelpArticle.UPDATING,
-            )
-        }
-
         // Share the card diagnosis, but render its text with the current locale.
         is DashboardIssue.ModuleBroken -> {
             err(
@@ -198,10 +134,6 @@ private fun DashboardIssue.Target.targetMessage(res: Resources): DashboardMessag
             info(res.getString(R.string.dashboard_issue_no_targets), helpArticle = HelpArticle.FIRST_SETUP)
         }
 
-        DashboardIssue.PortsNoObservers -> {
-            info(res.getString(R.string.dashboard_issue_ports_no_observers), helpArticle = HelpArticle.PORTS)
-        }
-
         is DashboardIssue.PortsRulesInactive -> {
             warn(
                 if (failureDetail == null) {
@@ -219,20 +151,12 @@ private fun DashboardIssue.Environment.environmentMessage(res: Resources): Dashb
         is DashboardIssue.FilesystemHidingPending -> {
             warn(
                 res.getString(
-                    when {
-                        enabling && zygisk -> R.string.dashboard_issue_filesystem_hiding_pending_enable_zygisk
-                        enabling -> R.string.dashboard_issue_filesystem_hiding_pending_enable
-                        zygisk -> R.string.dashboard_issue_filesystem_hiding_pending_disable_zygisk
-                        else -> R.string.dashboard_issue_filesystem_hiding_pending_disable
+                    if (enabling) {
+                        R.string.dashboard_issue_filesystem_hiding_pending_enable
+                    } else {
+                        R.string.dashboard_issue_filesystem_hiding_pending_disable
                     },
                 ),
-                helpArticle = HelpArticle.EXPERIMENTAL_PROTECTION,
-            )
-        }
-
-        is DashboardIssue.FilesystemHidingBootError -> {
-            err(
-                res.getString(R.string.dashboard_issue_filesystem_hiding_boot_error, detail),
                 helpArticle = HelpArticle.EXPERIMENTAL_PROTECTION,
             )
         }
@@ -259,35 +183,52 @@ private fun DashboardIssue.Environment.environmentMessage(res: Resources): Dashb
         is DashboardIssue.InstalledInMultipleProfiles -> {
             warn(res.getString(R.string.dashboard_issue_self_multi_profile, profileCount), helpArticle = HelpArticle.WORK_PROFILES)
         }
+
+        DashboardIssue.StandaloneMigrationRequired -> {
+            err(res.getString(R.string.standalone_migration_required), helpArticle = HelpArticle.UPDATING)
+        }
+
+        DashboardIssue.ZygiskUnconfirmed -> {
+            err(res.getString(R.string.dashboard_issue_zygisk_unconfirmed), helpArticle = HelpArticle.ZYGISK_INSTALL)
+        }
+
+        DashboardIssue.KpmInventoryUnavailable -> {
+            err(res.getString(R.string.dashboard_issue_kpm_inventory), helpArticle = HelpArticle.KPM_INSTALL)
+        }
+
+        DashboardIssue.KpmManagementUnavailable -> {
+            warn(res.getString(R.string.dashboard_issue_kpm_management), helpArticle = HelpArticle.KPM_INSTALL)
+        }
+
+        is DashboardIssue.ObsoleteModulesInstalled -> {
+            err(
+                res.getString(R.string.dashboard_issue_obsolete_modules, moduleIds.joinToString(", ")),
+                helpArticle = HelpArticle.UPDATING,
+            )
+        }
     }
 
 private fun DashboardIssue.Protection.protectionMessage(res: Resources): DashboardMessage =
     when (this) {
-        is DashboardIssue.PartialHooks -> {
-            // No reinstall fixes a kernel that renamed or dropped a function, so
-            // this is a warning rather than an error.
-            warn(
-                res.getString(
-                    R.string.dashboard_issue_native_partial_hooks,
-                    installed,
-                    expected,
-                    missing.joinToString(", ") { it.hookName },
-                ),
-                helpArticle = HelpArticle.DETECTION_VECTORS,
-            )
+        DashboardIssue.ZygiskAppUnconfirmed -> {
+            err(res.getString(R.string.dashboard_issue_zygisk_app), helpArticle = HelpArticle.ZYGISK_INSTALL)
+        }
+
+        DashboardIssue.ReZygisk515Android17 -> {
+            err(res.getString(R.string.dashboard_issue_rezygisk_515), helpArticle = HelpArticle.ZYGISK_INSTALL)
+        }
+
+        DashboardIssue.ZygiskHooksFailed -> {
+            err(res.getString(R.string.dashboard_issue_zygisk_hooks), helpArticle = HelpArticle.COLLECT_REPORT)
+        }
+
+        DashboardIssue.ZygiskLeak -> {
+            err(res.getString(R.string.dashboard_issue_zygisk_leak), helpArticle = HelpArticle.COLLECT_REPORT)
         }
 
         is DashboardIssue.LsposedVersionMismatch -> {
             val text = res.getString(R.string.dashboard_issue_version_mismatch, runningVersion, appVersion)
             if (degraded) warn(text, helpArticle = HelpArticle.UPDATING) else info(text, helpArticle = HelpArticle.UPDATING)
-        }
-
-        DashboardIssue.ChecksFailed -> {
-            DashboardMessage(
-                DashboardMessageSeverity.WARNING,
-                res.getString(R.string.dashboard_issue_checks_failed),
-                DashboardMessageAction.OpenDiagnostics,
-            )
         }
     }
 
@@ -299,72 +240,8 @@ private val FlashableModuleKind.displayName: String
             FlashableModuleKind.Builtin -> "Built-in"
             FlashableModuleKind.Kpm -> "KPM"
             FlashableModuleKind.Zygisk -> "Zygisk"
-            FlashableModuleKind.Ports -> "Ports"
+            FlashableModuleKind.Core -> "Core"
         }
-
-// Complexity is inherent: three per-kind string tables (older / newer / equal),
-// one arm per flashable module in each. Adding the built-in backend nudged the
-// branch count past the threshold, but the shape is flat dispatch, not tangled
-// control flow.
-@Suppress("CyclomaticComplexMethod")
-private fun buildModuleVersionIssue(
-    res: Resources,
-    kind: FlashableModuleKind,
-    moduleVersion: String,
-    appVersion: String,
-    // Only meaningful for FlashableModuleKind.Kmod: the GKI-specific zip the
-    // kernel recommends, so an "update the module" nudge can name the exact
-    // file instead of sending the user back to KernelSU/Magisk to guess
-    // which variant they originally flashed (issue #225).
-    recommendedArtifact: String? = null,
-): String =
-    when (compareSemver(normalizeVersion(moduleVersion), normalizeVersion(appVersion))) {
-        null, 0 -> {
-            res.getString(
-                when (kind) {
-                    FlashableModuleKind.Kmod -> R.string.dashboard_issue_kmod_version_mismatch
-                    FlashableModuleKind.Builtin -> R.string.dashboard_issue_builtin_version_mismatch
-                    FlashableModuleKind.Kpm -> R.string.dashboard_issue_kpm_version_mismatch
-                    FlashableModuleKind.Zygisk -> R.string.dashboard_issue_zygisk_version_mismatch
-                    FlashableModuleKind.Ports -> R.string.dashboard_issue_ports_version_mismatch
-                },
-                moduleVersion,
-                appVersion,
-            )
-        }
-
-        in Int.MIN_VALUE..-1 -> {
-            if (kind == FlashableModuleKind.Kmod && recommendedArtifact != null) {
-                res.getString(R.string.dashboard_issue_update_kmod_named, moduleVersion, appVersion, recommendedArtifact)
-            } else {
-                res.getString(
-                    when (kind) {
-                        FlashableModuleKind.Kmod -> R.string.dashboard_issue_update_kmod
-                        FlashableModuleKind.Builtin -> R.string.dashboard_issue_update_builtin
-                        FlashableModuleKind.Kpm -> R.string.dashboard_issue_update_kpm
-                        FlashableModuleKind.Zygisk -> R.string.dashboard_issue_update_zygisk
-                        FlashableModuleKind.Ports -> R.string.dashboard_issue_update_ports
-                    },
-                    moduleVersion,
-                    appVersion,
-                )
-            }
-        }
-
-        else -> {
-            res.getString(
-                when (kind) {
-                    FlashableModuleKind.Kmod -> R.string.dashboard_issue_update_app_for_kmod
-                    FlashableModuleKind.Builtin -> R.string.dashboard_issue_update_app_for_builtin
-                    FlashableModuleKind.Kpm -> R.string.dashboard_issue_update_app_for_kpm
-                    FlashableModuleKind.Zygisk -> R.string.dashboard_issue_update_app_for_zygisk
-                    FlashableModuleKind.Ports -> R.string.dashboard_issue_update_app_for_ports
-                },
-                moduleVersion,
-                appVersion,
-            )
-        }
-    }
 
 /**
  * An LSPosed scope entry (`pkg` or `pkg/user`) as the user would recognise it.

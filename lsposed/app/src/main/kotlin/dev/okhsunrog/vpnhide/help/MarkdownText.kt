@@ -160,11 +160,16 @@ private fun HeadingBlock(
     val slug = remember(node) { headingSlug(plainText(node)) }
     val anchorModifier =
         if (anchors != null) Modifier.onGloballyPositioned { anchors.register(slug, it) } else Modifier
+    val glow = if (anchors?.highlightedSlug == slug) anchors.highlightAlpha.value else 0f
     Text(
         text = inlineAnnotated(node, onLink),
         style = style,
         fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 4.dp).then(anchorModifier),
+        modifier =
+            Modifier
+                .padding(top = 4.dp)
+                .then(anchorModifier)
+                .anchorGlow(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, glow),
     )
 }
 

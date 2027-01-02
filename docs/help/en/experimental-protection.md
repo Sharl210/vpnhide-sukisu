@@ -1,43 +1,44 @@
 # Experimental protection (filesystem paths)
 
-**Settings → Experimental protection → Hide VPN filesystem paths** turns on an
-extra hook group that hides the VPN interface's filesystem entries — paths like
-`/sys/class/net/<iface>` and `/proc/sys/net/{ipv4,ipv6}/{conf,neigh}/<iface>`.
+VPN path hiding is **off by default**. The two folder checks appear
+only when you enable it. You can leave it off unless you need this protection.
+
+Android stores information about network interfaces in folders. An app may
+find the name of a VPN interface there even without a list of active networks.
+
+- **Listing interface folders** checks whether the name appears when listing
+  folders under `/sys/class/net` and `/proc/sys/net`.
+- **Opening interface folders** checks whether an app that knows the name
+  can find or open the folder directly.
+
+With this feature off, the test skips these two methods. This does not
+invalidate the other results.
 
 ## You almost certainly don't need it
 
-It's **off by default**, and standard Native protection is normally enough. No
-known real-world app currently relies on this detection vector. Turn it on only
-if you're specifically testing filesystem-path detection.
-
-There's a real cost: on kernel backends these are **global VFS hooks** that can
-slow filesystem operations for everyone, which is why they're opt-in and
-reboot-gated.
+If an app looks for the VPN in these folders, go to
+**Settings → Experimental protection → Hide VPN filesystem paths**.
+Kernel-level path checks may slow down file operations across the device,
+which is why they are off by default.
 
 ## What it requires and how it behaves
 
-- Needs an active **kmod, KPM, or Zygisk** backend.
-- On **kmod / KPM** it intercepts the paths globally in the kernel (a stronger
-  contract) and takes effect **after a reboot**.
-- On **Zygisk** it's best-effort libc filtering inside the selected apps — raw
-  syscalls and path aliases can bypass it — and takes effect after you **restart
-  the selected apps**.
-
-The Dashboard and this setting show whether the change is applied, pending a
-reboot, or pending an app restart.
+- **kmod and KPM** require a phone reboot. If the folders are the only
+  signal detected while activation is pending, diagnostics prompts you
+  to restart the phone. Core repeats the test automatically. Other detected
+  signals still appear in red.
+- **Builtin** applies the setting to selected apps when the kernel supports
+  path hiding. An APK update cannot add that capability to the kernel.
+- **Zygisk** applies the setting when an app starts. Stop and reopen any app
+  that was already running.
 
 ## Detection surfaces it doesn't cover
 
-If Diagnostics reports a surface as *"Not covered,"* filesystem paths are one of
-the things this setting closes. Others may need a kernel-level backend where your
-device supports one — see
-[Detection vectors and coverage](detection-vectors.md).
+This setting only covers filesystem information about interfaces. Zygisk
+covers calls through the library. Direct system calls and other paths to the
+same files can give different results. See [Detection vectors and coverage](detection-vectors.md).
 
 ## Global hooks, selected targets
 
-“Global” describes where the kernel hooks are installed, not a command to hide
-paths from every app. Filtering still follows target configuration. This option
-only addresses filesystem-path detection; it cannot turn every “Not covered” row
-into a pass. For a self-built Built-in integration, check the capabilities of your
-kernel build and the setting's status instead of assuming a companion update adds
-missing kernel hooks.
+The kernel handles file requests across the device. VPN Hide hides paths
+only from apps selected for protection.

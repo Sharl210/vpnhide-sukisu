@@ -1,13 +1,12 @@
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::raw::{c_char, c_long, c_void};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::time::Duration;
-use std::{env, ptr, thread};
+use std::sync::Mutex;
+use std::{env, ptr};
 
 use vpnhide_apatch_abi::{
     APATCH_SUPERCALL_NR, CommandStyle as ApatchCommandStyle,
@@ -17,11 +16,19 @@ use vpnhide_apatch_abi::{
 use vpnhide_protocol::{KPM_ARGS_LEN, Kind, TELEMETRY_VERSION, parse_config, peek_kind};
 
 use crate::{
-    APATCH_DIR, APATCH_TRUSTED_SU_KEY, CHILD_COMMAND_TIMEOUT, KPM_CTL_LOCK, KPM_MODULE_FILE,
-    KPM_NAME, KPM_TRUNCATION_MARKER, LOCK_EX, Result, SUPERCALL_HELLO, SUPERCALL_HELLO_MAGIC,
-    SUPERCALL_KPM_CONTROL, SUPERCALL_KPM_LIST, SUPERCALL_KPM_LOAD, SUPERKEY_FILE, flock,
-    output_with_timeout, syscall,
+    APATCH_DIR, APATCH_TRUSTED_SU_KEY, CHILD_COMMAND_TIMEOUT, KPM_CTL_LOCK, KPM_NAME,
+    KPM_TRUNCATION_MARKER, Result, SUPERCALL_HELLO, SUPERCALL_HELLO_MAGIC, SUPERCALL_KPM_CONTROL,
+    SUPERCALL_KPM_INFO, SUPERCALL_KPM_LIST, SUPERCALL_KPM_LOAD, SUPERKEY_FILE, output_with_timeout,
+    syscall,
 };
+
+// A non-persistent key belongs to this core process. It is never included in config,
+// journals, diagnostics or command arguments; a restart requires authentication again.
+static SESSION_SUPERKEY: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn set_session_superkey(key: Option<String>) {
+    *SESSION_SUPERKEY.lock().expect("session superkey") = key;
+}
 
 fn find_kpatch() -> Option<PathBuf> {
     [
@@ -56,7 +63,12 @@ fn read_superkey() -> Result<String> {
 
 fn apatch_auth_candidates() -> Vec<String> {
     let mut keys = Vec::new();
-    if let Ok(key) = read_superkey() {
+    if let Some(key) = SESSION_SUPERKEY.lock().expect("session superkey").clone() {
+        keys.push(key);
+    }
+    if let Ok(key) = read_superkey()
+        && !keys.contains(&key)
+    {
         keys.push(key);
     }
     if !keys.iter().any(|key| key == APATCH_TRUSTED_SU_KEY) {
@@ -65,6 +77,7 @@ fn apatch_auth_candidates() -> Vec<String> {
     keys
 }
 
+#[derive(Clone)]
 pub(crate) enum KpmClient {
     KpatchCli {
         path: PathBuf,
@@ -73,11 +86,8 @@ pub(crate) enum KpmClient {
         key: String,
         style: ApatchCommandStyle,
     },
-    /// KernelSU / SukiSU in-tree loader. Reached through the kernel driver's
-    /// own extension ioctl, not a KernelPatch supercall, so no `kpatch` CLI has
-    /// to exist on disk. Carries the driver descriptor it was found through.
     KsuBuiltin {
-        fd: std::os::fd::RawFd,
+        fd: std::sync::Arc<std::os::fd::OwnedFd>,
     },
 }
 
@@ -95,7 +105,7 @@ impl KpmLoadOptions {
     fn args(self) -> Option<&'static str> {
         // When off, omit the arg rather than passing `=0`: the KPM parser defaults
         // filesystem_hiding to off, so absence == disabled. (The .ko path in
-        // lifecycle.rs instead passes an explicit `filesystem_hiding=0` — same
+        // core load path instead passes an explicit `filesystem_hiding=0` — same
         // intent, different loader ABIs.)
         self.filesystem_hiding.then_some("filesystem_hiding=1")
     }
@@ -123,13 +133,70 @@ mod load_options_tests {
 /// dispatching the handler, so boot activation, app reconciliation, and stats
 /// reads must not enter ctl0 concurrently even though the handler also guards
 /// its own live config snapshot.
+// Coordinate threads in this daemon before taking the process-external flock.
+// Counter snapshots are opportunistic. Runtime observation and activation
+// wait for a local reader, then take the external lock without blocking.
+// No failed or uncertain config command is retried.
+static LOCAL_KPM_GATE: std::sync::LazyLock<(
+    Mutex<std::collections::HashSet<PathBuf>>,
+    std::sync::Condvar,
+)> = std::sync::LazyLock::new(|| (Mutex::new(Default::default()), std::sync::Condvar::new()));
+struct LocalKpmGuard(PathBuf);
+impl LocalKpmGuard {
+    fn acquire(path: &Path, wait: bool) -> io::Result<Self> {
+        let (active, changed) = &*LOCAL_KPM_GATE;
+        let deadline = std::time::Instant::now() + CHILD_COMMAND_TIMEOUT;
+        let mut active = active
+            .lock()
+            .map_err(|_| io::Error::other("local KPM gate poisoned"))?;
+        while active.contains(path) {
+            if !wait {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+            active = changed
+                .wait_timeout(active, remaining)
+                .map_err(|_| io::Error::other("local KPM gate poisoned"))?
+                .0;
+        }
+        active.insert(path.to_owned());
+        Ok(Self(path.to_owned()))
+    }
+}
+impl Drop for LocalKpmGuard {
+    fn drop(&mut self) {
+        let (active, changed) = &*LOCAL_KPM_GATE;
+        active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
+        changed.notify_all();
+    }
+}
+
 struct KpmCtlLock {
-    _file: fs::File,
+    _file: vpnhide_bounded_process::FileLock,
+    _local: LocalKpmGuard,
 }
 
 impl KpmCtlLock {
     fn acquire() -> Result<Self> {
-        if let Some(parent) = Path::new(KPM_CTL_LOCK).parent() {
+        Self::acquire_at(Path::new(KPM_CTL_LOCK), false)
+    }
+
+    fn acquire_at(path: &Path, nonblocking: bool) -> Result<Self> {
+        Self::acquire_coordinated(path, nonblocking, false)
+    }
+
+    fn acquire_after_local(path: &Path) -> Result<Self> {
+        Self::acquire_coordinated(path, true, true)
+    }
+
+    fn acquire_coordinated(path: &Path, nonblocking: bool, wait_local: bool) -> Result<Self> {
+        let local = LocalKpmGuard::acquire(path, wait_local)?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new()
@@ -137,16 +204,510 @@ impl KpmCtlLock {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(KPM_CTL_LOCK)?;
-        fs::set_permissions(KPM_CTL_LOCK, fs::Permissions::from_mode(0o600))?;
-        if unsafe { flock(file.as_raw_fd(), LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        Ok(Self { _file: file })
+            .open(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        // Logical scope ends even if a concurrent fork inherited this file
+        // description before CLOEXEC; the local gate releases only afterwards.
+        let file = if nonblocking {
+            vpnhide_bounded_process::FileLock::exclusive(file)?
+        } else {
+            vpnhide_bounded_process::FileLock::exclusive_blocking(file)?
+        };
+        Ok(Self {
+            _file: file,
+            _local: local,
+        })
     }
 }
 
+/// One authenticated transport selected by core. It owns no policy or canonical
+/// file: artifact/lock/control paths and projected wire come from the caller.
+#[derive(Clone)]
+pub struct CoreKpm {
+    client: KpmClient,
+    lock_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KpmLoadFailure {
+    BeforeDispatch(String),
+    AfterDispatch(String),
+}
+impl std::fmt::Display for KpmLoadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeDispatch(message) | Self::AfterDispatch(message) => f.write_str(message),
+        }
+    }
+}
+impl std::error::Error for KpmLoadFailure {}
+
+#[derive(Debug)]
+pub enum KpmConfigError {
+    BeforeDispatch(String),
+    /// The command was dispatched, but completion is not established. No retry.
+    Unknown(String),
+}
+
+impl std::fmt::Display for KpmConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeDispatch(message) | Self::Unknown(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for KpmConfigError {}
+
+/// What core learns about KernelPatch before deciding the boot's native backend.
+pub enum KpmRuntimeProbe {
+    /// Recognized native channels and managed transports report no runtime.
+    NoRuntime,
+    /// Native inventory is available, but this channel has no ctl0 reply ABI.
+    InventoryOnly { loaded: bool, detail: String },
+    /// A KSU driver exists, but no supported KPM inventory ABI was established.
+    Unrecognized(String),
+    /// An authenticated management channel.
+    Ready(CoreKpm),
+    /// APatch/FolkPatch is present but neither the saved superkey nor a trusted `su`
+    /// grant authenticated.
+    AwaitingAuthentication(String),
+}
+
+/// The oldest VPN Hide KPM core drives. 1.2.0 is the first release whose KPM speaks
+/// the control-v2 config snapshot and telemetry-v1 status core uses (the decimal
+/// load-argument format was removed then); every later release kept that wire.
+pub const MIN_KPM_VERSION: &str = "1.2.0";
+
+/// KernelPatch's `get_module_info` for a loaded module (`name=`, `version=`, `args=`
+/// lines). `args` are the load arguments, so they carry `filesystem_hiding=1` when the
+/// module was loaded with it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KpmInfo {
+    pub name: String,
+    pub version: String,
+    pub args: String,
+}
+
+impl KpmInfo {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut info = KpmInfo::default();
+        let mut named = false;
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().to_owned();
+            match key.trim() {
+                "name" => {
+                    info.name = value;
+                    named = true;
+                }
+                "version" => info.version = value,
+                "args" => info.args = value,
+                _ => {}
+            }
+        }
+        named.then_some(info)
+    }
+
+    /// The load-time filesystem-hiding choice, read back from the load arguments.
+    /// Absence means off: core omits the argument when it is disabled.
+    pub fn filesystem_hiding(&self) -> bool {
+        self.args
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|arg| arg == "filesystem_hiding=1")
+    }
+}
+
+/// Whether a KPM build version (`X.Y.Z`, optionally `-N-gSHA[-dirty]`) is at least
+/// [`MIN_KPM_VERSION`]. `None` when the version is not of that shape.
+pub fn kpm_version_compatible(version: &str) -> Option<bool> {
+    fn triple(v: &str) -> Option<(u32, u32, u32)> {
+        let core = v.trim().trim_start_matches('v');
+        let core = core.split(['-', '+']).next()?;
+        let mut parts = core.split('.');
+        let parsed = (
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        );
+        parts.next().is_none().then_some(parsed)
+    }
+    Some(triple(version)? >= triple(MIN_KPM_VERSION)?)
+}
+
+/// What core learns about the VPN Hide KPM that is live in KernelPatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KpmLiveCheck {
+    /// No `vpnhide` module is loaded.
+    NotLoaded,
+    /// Loaded, answers the telemetry-v1 status handshake as the KPM backend, and its
+    /// version (when KernelPatch reports one) is supported. `info` is `None` when the
+    /// runtime cannot report module info (a CLI without `kpm info`).
+    Compatible { info: Option<KpmInfo> },
+    /// Loaded, but core cannot drive it: too old, an unparseable version, or no valid
+    /// status handshake. `found` is the version KernelPatch reported, if any.
+    Incompatible {
+        found: Option<String>,
+        detail: String,
+    },
+}
+
+pub enum KpmRuntimeObservation {
+    Absent,
+    /// Inventory succeeded and VPN Hide is absent, but there is no management
+    /// channel. This still excludes a resident KPM when selecting another owner.
+    InventoryOnly,
+    Present(std::result::Result<vpnhide_protocol::Status, String>),
+    Unknown(String),
+}
+
+impl CoreKpm {
+    /// Like [`Self::connect`], but keeps an authentication refusal distinct from other
+    /// probe failures so core can tell "awaiting the superkey" from "broken runtime".
+    pub fn probe(lock_path: &Path) -> Result<KpmRuntimeProbe> {
+        let managed = Path::new(APATCH_DIR).is_dir() || find_kpatch().is_some();
+        let native = crate::kpm_inventory::observe(!managed)?;
+        if native.native_suki_control {
+            let fd = crate::kpm_inventory::open_suki_control()?;
+            return Ok(KpmRuntimeProbe::Ready(Self {
+                client: KpmClient::KsuBuiltin {
+                    fd: std::sync::Arc::new(fd),
+                },
+                lock_path: lock_path.to_owned(),
+            }));
+        }
+        if native.vpnhide_loaded {
+            return Ok(KpmRuntimeProbe::InventoryOnly {
+                loaded: native.vpnhide_loaded,
+                detail: "native KPM runtime has no supported VPN Hide ctl0 readback adapter".into(),
+            });
+        }
+        if native.driver_unrecognized {
+            return Ok(KpmRuntimeProbe::Unrecognized(
+                "KSU driver has no recognized native KPM inventory ABI".into(),
+            ));
+        }
+        if !managed {
+            return Ok(if native.runtime_present {
+                KpmRuntimeProbe::InventoryOnly {
+                    loaded: false,
+                    detail: "native KPM management is unavailable".into(),
+                }
+            } else {
+                KpmRuntimeProbe::NoRuntime
+            });
+        }
+        Ok(match KpmClient::detect_outcome()? {
+            KpmClientDetection::Ready(client) => KpmRuntimeProbe::Ready(Self {
+                client,
+                lock_path: lock_path.to_owned(),
+            }),
+            KpmClientDetection::AwaitingAuthentication(detail) => {
+                KpmRuntimeProbe::AwaitingAuthentication(detail)
+            }
+        })
+    }
+
+    /// None is definite runtime absence. Authentication/probe errors stay errors.
+    pub fn connect(lock_path: &Path) -> Result<Option<Self>> {
+        Self::connected(Self::probe(lock_path)?)
+    }
+
+    fn connected(probe: KpmRuntimeProbe) -> Result<Option<Self>> {
+        match probe {
+            KpmRuntimeProbe::NoRuntime | KpmRuntimeProbe::InventoryOnly { loaded: false, .. } => {
+                Ok(None)
+            }
+            KpmRuntimeProbe::Ready(client) => Ok(Some(client)),
+            KpmRuntimeProbe::AwaitingAuthentication(detail)
+            | KpmRuntimeProbe::Unrecognized(detail)
+            | KpmRuntimeProbe::InventoryOnly {
+                loaded: true,
+                detail,
+            } => Err(detail.into()),
+        }
+    }
+
+    /// Read-only `kpm_state` text for diagnostics: the status reply followed by the
+    /// stats pages, as the app's parsers read them. `None` when vpnhide is not loaded.
+    /// Each read takes the shared KPM lock, so this never races a config dispatch.
+    /// The whole snapshot shares one child-call budget; one already-running
+    /// bounded transport call may overrun it. No detached reader survives timeout.
+    pub fn read_state(&self) -> Result<Option<String>> {
+        self.read_state_with_clock(std::time::Instant::now)
+    }
+
+    fn read_state_with_clock(
+        &self,
+        now: impl Fn() -> std::time::Instant,
+    ) -> Result<Option<String>> {
+        let deadline = now() + CHILD_COMMAND_TIMEOUT;
+        let check = || -> Result<()> {
+            if now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "KPM state snapshot deadline exceeded",
+                )
+                .into());
+            }
+            Ok(())
+        };
+        check()?;
+        let _lock = KpmCtlLock::acquire_at(&self.lock_path, true)?;
+        check()?;
+        let loaded = self.client.list_contains()?;
+        check()?;
+        if !loaded {
+            return Ok(None);
+        }
+        // Keep the configured lock across the complete snapshot. Client read
+        // helpers take the legacy default lock and must not nest inside it.
+        let read = |wire: &str| -> Result<String> {
+            check()?;
+            let reply = self.client.ctl0_read_raw(wire)?;
+            check()?;
+            Ok(reply)
+        };
+        let mut out = normalize_kpm_reply("vpnhide 1 status", read("vpnhide 1 status")?)?;
+        out.push_str(&collect_kpm_stats_pages(read)?);
+        Ok(Some(out))
+    }
+
+    /// Read-only presence and status. Preserve a positive inventory hit even
+    /// when that running module cannot answer the status request.
+    pub fn observe_runtime(lock_path: &Path) -> KpmRuntimeObservation {
+        use KpmRuntimeObservation::{Absent, InventoryOnly, Present, Unknown};
+        match Self::probe(lock_path) {
+            Ok(KpmRuntimeProbe::NoRuntime) => Absent,
+            Ok(KpmRuntimeProbe::InventoryOnly { loaded: false, .. }) => InventoryOnly,
+            Ok(KpmRuntimeProbe::InventoryOnly {
+                loaded: true,
+                detail,
+            }) => Present(Err(detail)),
+            Ok(
+                KpmRuntimeProbe::AwaitingAuthentication(detail)
+                | KpmRuntimeProbe::Unrecognized(detail),
+            ) => Unknown(detail),
+            Ok(KpmRuntimeProbe::Ready(client)) => client
+                .observe_managed()
+                .unwrap_or_else(|error| Unknown(error.to_string())),
+            Err(error) => Unknown(error.to_string()),
+        }
+    }
+
+    fn observe_managed(&self) -> Result<KpmRuntimeObservation> {
+        // A concurrent counter read is not a change of owner. Publishing
+        // WouldBlock as KpmUnavailable invalidates even a completed self-test.
+        let _lock = KpmCtlLock::acquire_after_local(&self.lock_path)?;
+        if self.client.list_contains()? {
+            Ok(KpmRuntimeObservation::Present(
+                self.read_status_locked().map_err(|error| error.to_string()),
+            ))
+        } else {
+            Ok(KpmRuntimeObservation::Absent)
+        }
+    }
+
+    /// Detailed status for callers that require a compatible control endpoint.
+    pub fn status(&self) -> Result<Option<vpnhide_protocol::Status>> {
+        let _lock = KpmCtlLock::acquire_at(&self.lock_path, true)?;
+        self.status_locked()
+    }
+
+    /// Identify the live `vpnhide` KPM — loaded by core, by APatch autoload or by hand —
+    /// before core adopts it: the status handshake must answer as the KPM backend, and
+    /// a reported version must be at least [`MIN_KPM_VERSION`]. Transport failures stay
+    /// errors (the runtime could not be queried).
+    pub fn verify_live(&self) -> Result<KpmLiveCheck> {
+        let _lock = KpmCtlLock::acquire_after_local(&self.lock_path)?;
+        if !self.client.list_contains()? {
+            return Ok(KpmLiveCheck::NotLoaded);
+        }
+        let info = self.client.info().ok().flatten();
+        let found = info.as_ref().map(|i| i.version.clone());
+        if let Some(version) = found.clone() {
+            match kpm_version_compatible(&version) {
+                Some(true) => {}
+                Some(false) => {
+                    return Ok(KpmLiveCheck::Incompatible {
+                        found,
+                        detail: format!(
+                            "the loaded vpnhide KPM is version {version}; core needs {MIN_KPM_VERSION} or newer"
+                        ),
+                    });
+                }
+                None => {
+                    return Ok(KpmLiveCheck::Incompatible {
+                        found,
+                        detail: format!(
+                            "the loaded vpnhide KPM reports an unrecognised version '{version}'"
+                        ),
+                    });
+                }
+            }
+        }
+        match self.status_locked() {
+            Ok(Some(_)) => Ok(KpmLiveCheck::Compatible { info }),
+            Ok(None) => Ok(KpmLiveCheck::NotLoaded),
+            Err(e) => Ok(KpmLiveCheck::Incompatible {
+                found,
+                detail: format!("the loaded vpnhide KPM failed the status handshake: {e}"),
+            }),
+        }
+    }
+
+    fn status_locked(&self) -> Result<Option<vpnhide_protocol::Status>> {
+        if !self.client.list_contains()? {
+            return Ok(None);
+        }
+        self.read_status_locked().map(Some)
+    }
+
+    fn read_status_locked(&self) -> Result<vpnhide_protocol::Status> {
+        let reply = self.client.ctl0_read_raw("vpnhide 1 status")?;
+        if !reply.ends_with('\n') {
+            return Err("truncated KPM status".into());
+        }
+        let status = vpnhide_protocol::parse_status_fields(reply.as_bytes())
+            .and_then(|fields| fields.complete())
+            .ok_or("invalid KPM status")?;
+        if status.backend != vpnhide_protocol::hook_ids::Backend::Kpm as u32 {
+            return Err("foreign KPM control owner".into());
+        }
+        Ok(status)
+    }
+
+    /// Load only the artifact selected by core; never select neighbors or fallback.
+    pub fn load_selected(
+        &self,
+        ctl: &Path,
+        artifact: &Path,
+        filesystem_hiding: bool,
+    ) -> std::result::Result<(), KpmLoadFailure> {
+        let preflight = || -> Result<KpmCtlLock> {
+            let lock = KpmCtlLock::acquire_after_local(&self.lock_path)?;
+            require_no_kernel_owner(ctl)?;
+            if self.status_locked()?.is_some() {
+                return Err(
+                    "KPM became live after selection; re-evaluate ownership before loading".into(),
+                );
+            }
+            if !crate::running_kernel_supports_kpm()? {
+                return Err(format!(
+                    "unsupported KPM kernel; supported families: {}",
+                    crate::KPM_SUPPORTED_KERNEL_FAMILIES
+                )
+                .into());
+            }
+            if !artifact.is_file() {
+                return Err("selected KPM artifact is missing".into());
+            }
+            require_no_kernel_owner(ctl)?;
+            Ok(lock)
+        };
+        let _lock = preflight().map_err(|e| KpmLoadFailure::BeforeDispatch(e.to_string()))?;
+        self.client
+            .load_from(artifact, KpmLoadOptions { filesystem_hiding })
+            .map_err(|e| KpmLoadFailure::AfterDispatch(e.to_string()))?;
+        self.status_locked()
+            .map_err(|e| KpmLoadFailure::AfterDispatch(e.to_string()))?
+            .ok_or_else(|| {
+                KpmLoadFailure::AfterDispatch(
+                    "KPM load did not produce a compatible runtime identity".into(),
+                )
+            })?;
+        Ok(())
+    }
+
+    /// Identity validation and dispatch share the KPM lock. Unlike the legacy
+    /// activator this sends at most one config command; uncertain errors stay unknown.
+    pub fn configure_once(
+        &self,
+        ctl: &Path,
+        wire: &str,
+    ) -> std::result::Result<(), KpmConfigError> {
+        let preflight = || -> Result<KpmCtlLock> {
+            validate_kpm_config_wire(wire)?;
+            if parse_config(wire.as_bytes()).is_none() {
+                return Err("invalid KPM config snapshot".into());
+            }
+            let lock = KpmCtlLock::acquire_after_local(&self.lock_path)?;
+            require_no_kernel_owner(ctl)?;
+            let status = self.status_locked()?.ok_or("KPM is not loaded")?;
+            if !status.allows_configuration() {
+                return Err(format!("KPM is not ready: status error {}", status.error).into());
+            }
+            require_no_kernel_owner(ctl)?;
+            Ok(lock)
+        };
+        let _lock = preflight().map_err(|e| KpmConfigError::BeforeDispatch(e.to_string()))?;
+        let result = match &self.client {
+            KpmClient::KpatchCli { path } => run_kpatch_kpm_ctl0_config(path, wire),
+            KpmClient::ApatchSupercall { key, style } => apatch_kpm_ctl0_config(key, *style, wire),
+            KpmClient::KsuBuiltin { fd } => crate::ksu_kpm_transport::ctl0_config(fd, wire),
+        };
+        result.map_err(|e| KpmConfigError::Unknown(e.to_string()))
+    }
+}
+
+fn require_no_kernel_owner(ctl: &Path) -> Result<()> {
+    if crate::observed_kernel_backend(ctl)?.is_some() {
+        return Err("kernel control owner is present; KPM load/config refused".into());
+    }
+    Ok(())
+}
+
+/// Read-only ownership result; an unsupported driver never proves absence.
+pub enum KpmObserved {
+    Clear,
+    Loaded,
+    Unrecognized(String),
+}
+impl CoreKpm {
+    pub fn observe_loaded() -> Result<KpmObserved> {
+        KpmClient::observe_loaded_outcome()
+    }
+}
 impl KpmClient {
+    /// No runtime is different from a runtime whose loaded modules cannot be
+    /// observed. The latter must prevent a conflicting kmod load.
+    pub(crate) fn observe_loaded() -> Result<bool> {
+        match Self::observe_loaded_outcome()? {
+            KpmObserved::Clear => Ok(false),
+            KpmObserved::Loaded => Ok(true),
+            KpmObserved::Unrecognized(detail) => Err(detail.into()),
+        }
+    }
+    fn observe_loaded_outcome() -> Result<KpmObserved> {
+        let managed = Path::new(APATCH_DIR).is_dir() || find_kpatch().is_some();
+        let native = crate::kpm_inventory::observe(!managed)?;
+        if native.native_suki_control {
+            return Ok(if native.vpnhide_loaded {
+                KpmObserved::Loaded
+            } else {
+                KpmObserved::Clear
+            });
+        }
+        if native.vpnhide_loaded {
+            return Ok(KpmObserved::Loaded);
+        }
+        if native.driver_unrecognized {
+            return Ok(KpmObserved::Unrecognized(
+                "KSU KPM inventory ABI is unrecognized".into(),
+            ));
+        }
+        if !managed {
+            return Ok(KpmObserved::Clear);
+        }
+        Ok(if Self::detect()?.list_contains()? {
+            KpmObserved::Loaded
+        } else {
+            KpmObserved::Clear
+        })
+    }
+
     pub(crate) fn detect() -> Result<Self> {
         match Self::detect_outcome()? {
             KpmClientDetection::Ready(client) => Ok(client),
@@ -156,6 +717,9 @@ impl KpmClient {
 
     pub(crate) fn detect_outcome() -> Result<KpmClientDetection> {
         if Path::new(APATCH_DIR).is_dir() {
+            if !cfg!(all(target_os = "android", target_arch = "aarch64")) {
+                return Err("keyed APatch syscall transport requires Android ARM64".into());
+            }
             let mut failures = Vec::new();
             for key in apatch_auth_candidates() {
                 match apatch_probe(&key) {
@@ -181,30 +745,16 @@ impl KpmClient {
                 failures.join("; ")
             )));
         }
-        // KernelSU/SukiSU first: it ships no `kpatch` binary at all, so probing
-        // the CLI before this reports "kpatch CLI not found" on a device whose
-        // runtime is perfectly healthy.
-        if let Some(fd) = ksu_driver_fd() {
-            return Ok(KpmClientDetection::Ready(Self::KsuBuiltin { fd }));
+        let native = crate::kpm_inventory::observe(true)?;
+        if native.native_suki_control {
+            let fd = crate::kpm_inventory::open_suki_control()?;
+            return Ok(KpmClientDetection::Ready(Self::KsuBuiltin {
+                fd: std::sync::Arc::new(fd),
+            }));
         }
         let path = find_kpatch().ok_or("kpatch CLI not found")?;
         kpatch_hello(&path)?;
         Ok(KpmClientDetection::Ready(Self::KpatchCli { path }))
-    }
-
-    pub(crate) fn ensure_loaded(&self, options: KpmLoadOptions) -> Result<()> {
-        if self.list_contains()? {
-            return Ok(());
-        }
-        if !Path::new(KPM_MODULE_FILE).is_file() {
-            return Err(format!("{KPM_MODULE_FILE} not found").into());
-        }
-        self.load(options)?;
-        if self.list_contains()? {
-            Ok(())
-        } else {
-            Err("kpm load returned success but vpnhide is not listed".into())
-        }
     }
 
     fn list_contains(&self) -> Result<bool> {
@@ -215,17 +765,31 @@ impl KpmClient {
                 Ok(list.split_whitespace().any(|token| token == KPM_NAME))
             }
             Self::KsuBuiltin { fd } => {
-                let list = ksu_kpm_list(*fd)?;
+                let list = crate::ksu_kpm_transport::list(fd)?;
                 Ok(list.split_whitespace().any(|token| token == KPM_NAME))
             }
         }
     }
 
-    fn load(&self, options: KpmLoadOptions) -> Result<()> {
+    /// KernelPatch's module info for `vpnhide`. `Ok(None)` when the runtime has no way
+    /// to report it (a `kpatch` CLI without `kpm info`).
+    fn info(&self) -> Result<Option<KpmInfo>> {
+        let text = match self {
+            Self::KpatchCli { path } => match kpatch_kpm_info(path) {
+                Ok(text) => text,
+                Err(_) => return Ok(None),
+            },
+            Self::ApatchSupercall { key, style } => apatch_kpm_info(key, *style)?,
+            Self::KsuBuiltin { .. } => return Ok(None),
+        };
+        Ok(KpmInfo::parse(&text).filter(|info| info.name == KPM_NAME))
+    }
+
+    fn load_from(&self, artifact: &Path, options: KpmLoadOptions) -> Result<()> {
         match self {
             Self::KpatchCli { path } => {
                 let mut cmd = Command::new(path);
-                cmd.args(["kpm", "load", KPM_MODULE_FILE]);
+                cmd.args(["kpm", "load"]).arg(artifact);
                 if let Some(args) = options.args() {
                     cmd.arg(args);
                 }
@@ -238,7 +802,8 @@ impl KpmClient {
             }
             Self::ApatchSupercall { key, style } => {
                 let auth = auth_label(key);
-                let path = CString::new(KPM_MODULE_FILE)?;
+                use std::os::unix::ffi::OsStrExt;
+                let path = CString::new(artifact.as_os_str().as_bytes())?;
                 let key = CString::new(key.as_str())?;
                 let args = options.args().map(CString::new).transpose()?;
                 let rc = unsafe {
@@ -253,34 +818,10 @@ impl KpmClient {
                 };
                 supercall_ok(rc, "kpm load", auth)
             }
-            Self::KsuBuiltin { fd } => ksu_kpm_load(*fd, options),
-        }
-    }
-
-    pub(crate) fn ctl0_config(&self, wire: &str) -> Result<()> {
-        validate_kpm_config_wire(wire)?;
-        let _lock = KpmCtlLock::acquire()?;
-        const ATTEMPTS: usize = 4;
-        for attempt in 0..ATTEMPTS {
-            let result = match self {
-                Self::KpatchCli { path } => run_kpatch_kpm_ctl0_config(path, wire),
-                Self::ApatchSupercall { key, style } => apatch_kpm_ctl0_config(key, *style, wire),
-                Self::KsuBuiltin { fd } => ksu_kpm_ctl0_config(*fd, wire),
-            };
-            match result {
-                Ok(()) => return Ok(()),
-                Err(_) if attempt + 1 < ATTEMPTS => {
-                    // A concurrent boot/app ctl0 config gets the KPM's short
-                    // busy return instead of spinning inside the kernel. The
-                    // critical section is only a bounded target-array copy,
-                    // so a brief retry also covers runtimes that flatten
-                    // negative return codes to a generic CLI failure.
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(error) => return Err(error),
+            Self::KsuBuiltin { fd } => {
+                crate::ksu_kpm_transport::load(fd, artifact, options.filesystem_hiding)
             }
         }
-        unreachable!()
     }
 
     pub(crate) fn ctl0_read(&self, wire: &str) -> Result<String> {
@@ -297,7 +838,7 @@ impl KpmClient {
         match self {
             Self::KpatchCli { path } => run_kpatch_kpm_ctl0_read_raw(path, wire),
             Self::ApatchSupercall { key, style } => apatch_kpm_ctl0_read_raw(key, *style, wire),
-            Self::KsuBuiltin { fd } => ksu_kpm_ctl0_read_raw(*fd, wire),
+            Self::KsuBuiltin { fd } => crate::ksu_kpm_transport::ctl0_read_raw(fd, wire),
         }
     }
 }
@@ -318,22 +859,51 @@ pub(crate) fn validate_kpm_config_wire(wire: &str) -> Result<()> {
     Ok(())
 }
 
-fn kpatch_kpm_list_contains(kpatch: &Path) -> Result<bool> {
-    let mut cmd = Command::new(kpatch);
-    cmd.args(["kpm", "list"]);
-    let out = output_with_timeout(&mut cmd, CHILD_COMMAND_TIMEOUT)?;
-    if !out.status.success() {
-        return Ok(false);
+fn kpatch_count(kpatch: &Path) -> Result<i64> {
+    let out = output_with_timeout(
+        Command::new(kpatch).args(["kpm", "num"]),
+        CHILD_COMMAND_TIMEOUT,
+    )?;
+    if !out.status.success() || out.stdout.len() > 32 {
+        return Err("kpatch NUM failed".into());
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    Ok(stdout.split_whitespace().any(|token| token == KPM_NAME))
+    Ok(std::str::from_utf8(&out.stdout)?.trim().parse()?)
+}
+fn kpatch_kpm_list_contains(kpatch: &Path) -> Result<bool> {
+    let before = kpatch_count(kpatch)?;
+    let out = output_with_timeout(
+        Command::new(kpatch).args(["kpm", "list"]),
+        CHILD_COMMAND_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return Err(format!("kpatch kpm list failed with status {}", out.status).into());
+    }
+    crate::kpm_inventory::contains(before, kpatch_count(kpatch)?, &out.stdout)
+}
+
+fn kpatch_kpm_info(kpatch: &Path) -> Result<String> {
+    let mut cmd = Command::new(kpatch);
+    cmd.args(["kpm", "info", KPM_NAME]);
+    let out = output_with_timeout(&mut cmd, CHILD_COMMAND_TIMEOUT)?;
+    // Like ctl0 reads, the CLI may exit with the supercall's byte count: trust stdout.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if text.contains("name=") {
+        Ok(text)
+    } else {
+        Err(format!("kpatch kpm info failed with status {}", out.status).into())
+    }
 }
 
 fn kpatch_hello(kpatch: &Path) -> Result<()> {
     let mut cmd = Command::new(kpatch);
     cmd.arg("hello");
     let out = output_with_timeout(&mut cmd, CHILD_COMMAND_TIMEOUT)?;
-    if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+    if out.status.success()
+        && matches!(
+            std::str::from_utf8(&out.stdout).map(str::trim),
+            Ok("hello2026" | "hello1158")
+        )
+    {
         Ok(())
     } else {
         Err(format!(
@@ -603,6 +1173,26 @@ fn apatch_kpm_list(key: &str, style: ApatchCommandStyle) -> Result<String> {
     Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
+fn apatch_kpm_info(key: &str, style: ApatchCommandStyle) -> Result<String> {
+    let auth = auth_label(key);
+    let key = CString::new(key)?;
+    let name = CString::new(KPM_NAME)?;
+    let mut buf = [0u8; 2048];
+    let rc = unsafe {
+        syscall(
+            APATCH_SUPERCALL_NR as c_long,
+            key.as_ptr(),
+            supercall_cmd(style, SUPERCALL_KPM_INFO),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len() as c_long,
+        )
+    };
+    supercall_ok(rc, "kpm info", auth)?;
+    let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
 fn apatch_kpm_ctl0_config(key: &str, style: ApatchCommandStyle, wire: &str) -> Result<()> {
     let (rc, _) = apatch_kpm_ctl0_raw(key, style, wire)?;
     supercall_ok(rc, "kpm ctl0", auth_label(key))
@@ -642,205 +1232,6 @@ fn apatch_kpm_ctl0_raw(
     Ok((rc, out))
 }
 
-// ---- KernelSU / SukiSU in-tree loader ---------------------------------
-//
-// KernelSU does NOT expose KPMs through KernelPatch's null-key supercall. It
-// ships its own extension ABI: one ioctl (KSU_IOCTL_EXTENSION) carrying a
-// ksu_extension_cmd, where id selects the handler (0 = KPM) and user_ptr points
-// at a ksu_kpm_cmd. Source of truth: SukiSU uapi/extension.h plus
-// userspace/ksud/src/kcalls.rs (extension_io / kpm_io / init_driver_fd).
-//
-// The driver is not opened by path. ksud finds an inherited descriptor by
-// scanning /proc/self/fd for the anon_inode target, and falls back to the
-// reboot-based install syscall, which hands one back.
-
-use std::os::fd::RawFd;
-
-/// `_IOC(_IOC_READ | _IOC_WRITE, 'K', 300, sizeof(ksu_extension_cmd)=32)`
-///
-/// Held as u32: these constants exceed i32, and the activators ship for
-/// armeabi-v7a too, where c_long is only 32 bits and a c_long literal of this
-/// value does not compile.
-const KSU_IOCTL_EXTENSION: u32 = 0xc020_4b2c;
-const KSU_EXTENSION_IO: u32 = 3;
-const KSU_EXTENSION_KPM: u32 = 0;
-const KSU_EXTENSION_API_VERSION: u32 = 2;
-
-const KSU_KPM_LOAD: u64 = 1;
-const KSU_KPM_LIST: u64 = 4;
-const KSU_KPM_CONTROL: u64 = 6;
-const KSU_KPM_CONTROL_OUT: u64 = 11;
-
-const KSU_INSTALL_MAGIC1: u32 = 0xDEADBEEF;
-const KSU_INSTALL_MAGIC2: u32 = 0xCAFEBABE;
-const KSU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver]";
-const KSU_SU_DRIVER_FD_NAME: &str = "anon_inode:[ksu_driver_su]";
-
-#[repr(C)]
-#[derive(Default)]
-struct KsuExtensionCmd {
-    id: u32,
-    op: u32,
-    supported: u32,
-    api_version: u32,
-    value: u64,
-    user_ptr: u64,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct KsuKpmCmd {
-    control_code: u64,
-    arg1: u64,
-    arg2: u64,
-    result_code: u64,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct KsuKpmControlOutCmd {
-    args: u64,
-    out: u64,
-    outlen: u64,
-}
-
-fn ksu_driver_fd() -> Option<RawFd> {
-    if let Ok(entries) = fs::read_dir("/proc/self/fd") {
-        let mut fallback = None;
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let Ok(num) = name.parse::<i32>() else { continue };
-            let Ok(target) = fs::read_link(format!("/proc/self/fd/{num}")) else { continue };
-            let target = target.to_string_lossy();
-            if target == KSU_SU_DRIVER_FD_NAME {
-                return Some(num);
-            }
-            if target == KSU_DRIVER_FD_NAME {
-                fallback = Some(num);
-            }
-        }
-        if fallback.is_some() {
-            return fallback;
-        }
-    }
-    // Nothing inherited: ask the driver to hand us one. The install syscall is
-    // modelled on reboot(2), so a seccomp filter can block it; that is a
-    // "cannot determine", not a "no runtime".
-    let mut fd: RawFd = -1;
-    unsafe {
-        syscall(
-            libc::SYS_reboot as c_long,
-            KSU_INSTALL_MAGIC1 as c_long,
-            KSU_INSTALL_MAGIC2 as c_long,
-            0 as c_long,
-            &mut fd as *mut RawFd,
-        );
-    }
-    (fd >= 0).then_some(fd)
-}
-
-/// One KPM extension call. Returns the module's own result code: for ctl0 that
-/// is the reply byte count, for list/info a status.
-fn ksu_kpm_io(fd: RawFd, control_code: u64, arg1: u64, arg2: u64) -> Result<c_long> {
-    let mut result: i32 = -1;
-    let mut kpm = KsuKpmCmd {
-        control_code,
-        arg1,
-        arg2,
-        result_code: (&raw mut result) as u64,
-    };
-    let mut ext = KsuExtensionCmd {
-        id: KSU_EXTENSION_KPM,
-        op: KSU_EXTENSION_IO,
-        api_version: KSU_EXTENSION_API_VERSION,
-        user_ptr: (&raw mut kpm) as u64,
-        ..Default::default()
-    };
-    // `Ioctl` is c_int on Android aarch64 but c_ulong on Linux; the cast target
-    // has to stay inferred, so spell it as `_`.
-    let rc = unsafe { libc::ioctl(fd, KSU_IOCTL_EXTENSION as _, &raw mut ext) };
-    if rc < 0 {
-        return Err(format!("KSU extension ioctl failed: {}", io::Error::last_os_error()).into());
-    }
-    if result < 0 {
-        return Err(format!("KSU KPM op {control_code} returned {result}").into());
-    }
-    Ok(result as c_long)
-}
-
-fn ksu_kpm_list(fd: RawFd) -> Result<String> {
-    let mut buf = [0u8; 4096];
-    let rc = ksu_kpm_io(fd, KSU_KPM_LIST, buf.as_mut_ptr() as u64, buf.len() as u64)?;
-    let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    let _ = rc;
-    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
-}
-
-fn ksu_kpm_ctl0(fd: RawFd, wire: &str) -> Result<(c_long, Vec<u8>)> {
-    let name = CString::new(KPM_NAME)?;
-    let wire = CString::new(wire)?;
-    let mut out = vec![0u8; 4096];
-    let mut payload = KsuKpmControlOutCmd {
-        args: wire.as_ptr() as u64,
-        out: out.as_mut_ptr() as u64,
-        outlen: out.len() as u64,
-    };
-    match ksu_kpm_io(
-        fd,
-        KSU_KPM_CONTROL_OUT,
-        name.as_ptr() as u64,
-        (&raw mut payload) as u64,
-    ) {
-        Ok(rc) => Ok((rc, out)),
-        Err(_) => {
-            // Older hosts only implement the plain CONTROL op, where arg2 is the
-            // argv string. Fall back so a pre-CONTROL_OUT kernel still works.
-            let rc = ksu_kpm_io(fd, KSU_KPM_CONTROL, name.as_ptr() as u64, wire.as_ptr() as u64)?;
-            Ok((rc, Vec::new()))
-        }
-    }
-}
-
-fn ksu_kpm_ctl0_config(fd: RawFd, wire: &str) -> Result<()> {
-    let (rc, _) = ksu_kpm_ctl0(fd, wire)?;
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(format!("KSU kpm ctl0 config failed: {rc}").into())
-    }
-}
-
-fn ksu_kpm_ctl0_read_raw(fd: RawFd, wire: &str) -> Result<String> {
-    let (rc, out) = ksu_kpm_ctl0(fd, wire)?;
-    if rc < 0 {
-        return Err(format!("KSU kpm ctl0 failed: {rc}").into());
-    }
-    let len = if out.is_empty() {
-        0
-    } else {
-        (rc as usize).min(out.len())
-    };
-    if len == 0 {
-        return Err("KPM ctl0 returned an empty reply".into());
-    }
-    Ok(String::from_utf8_lossy(&out[..len]).into_owned())
-}
-
-fn ksu_kpm_load(fd: RawFd, options: KpmLoadOptions) -> Result<()> {
-    // LOAD takes (path, args): arg1 is the module path, arg2 the load args or
-    // NULL. There is no module-name argument -- the kernel takes the id from the
-    // .kpm's own .kpm.info. Verified against SukiSU kcalls.rs load_module.
-    let path = CString::new(KPM_MODULE_FILE)?;
-    let wire = options.args().map(CString::new).transpose()?;
-    let arg2 = wire
-        .as_ref()
-        .map_or(0, |w| w.as_ptr() as u64);
-    ksu_kpm_io(fd, KSU_KPM_LOAD, path.as_ptr() as u64, arg2)?;
-    Ok(())
-}
-
-
-
 fn apatch_output_len(rc: c_long, out: &[u8]) -> usize {
     if rc > 0 {
         return usize::try_from(rc).unwrap_or(out.len()).min(out.len());
@@ -853,11 +1244,7 @@ pub(crate) fn apatch_command_candidates() -> Vec<ApatchCommandStyle> {
 }
 
 fn apatch_kernel_version_hint() -> Option<i64> {
-    let out = Command::new("dmesg").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_apatch_kernel_version_hint(&String::from_utf8_lossy(&out.stdout))
+    parse_apatch_kernel_version_hint(&crate::sys::kernel_log().ok()?)
 }
 
 /// A refused supercall says nothing about *why* on its own: the same rc comes
@@ -881,5 +1268,404 @@ fn auth_label(key: &str) -> &'static str {
         "trusted su"
     } else {
         "saved superkey"
+    }
+}
+
+#[cfg(test)]
+fn write_test_kpatch(path: &Path, script: &str) {
+    use std::io::Write;
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(0o700))
+        .unwrap();
+    // A concurrent fork can retain this writer until exec, causing ETXTBSY
+    // when another test tries to execute its freshly written fixture.
+    vpnhide_bounded_process::close_exclusive(file);
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::{KpmInfo, kpm_version_compatible};
+
+    #[test]
+    fn module_info_parses_kernelpatch_get_module_info() {
+        let text = "name=vpnhide\nversion=1.3.1-12-gabcdef0-dirty\nlicense=GPL v2\nauthor=okhsunrog\ndescription=Hide VPN\nargs=filesystem_hiding=1\nload_event=post-fs-data\nload_source=manual\n";
+        let info = KpmInfo::parse(text).unwrap();
+        assert_eq!(info.name, "vpnhide");
+        assert_eq!(info.version, "1.3.1-12-gabcdef0-dirty");
+        assert!(info.filesystem_hiding());
+        let plain = KpmInfo::parse("name=vpnhide\nversion=1.3.1\nargs=\n").unwrap();
+        assert!(!plain.filesystem_hiding());
+        assert_eq!(KpmInfo::parse("garbage"), None);
+    }
+
+    #[test]
+    fn version_floor_is_the_control_v2_release() {
+        assert_eq!(kpm_version_compatible("1.2.0"), Some(true));
+        assert_eq!(kpm_version_compatible("1.3.1-4-g1234567"), Some(true));
+        assert_eq!(kpm_version_compatible("v2.0.0"), Some(true));
+        assert_eq!(kpm_version_compatible("1.1.1"), Some(false));
+        assert_eq!(kpm_version_compatible("0.9.9"), Some(false));
+        assert_eq!(kpm_version_compatible("dev"), None);
+        assert_eq!(kpm_version_compatible("1.2"), None);
+    }
+
+    #[test]
+    fn state_snapshot_refuses_a_busy_configured_lock_before_runtime_access() {
+        use super::{CoreKpm, KpmClient, KpmCtlLock};
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vpnhide-kpm-state-lock-{}-{nonce}",
+            std::process::id()
+        ));
+        let held = KpmCtlLock::acquire_at(&path, true).unwrap();
+        let client = CoreKpm {
+            client: KpmClient::KpatchCli {
+                path: "/must-not-be-executed".into(),
+            },
+            lock_path: path.clone(),
+        };
+        let error = client.read_state().unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn external_control_lock_still_refuses_delivery_before_dispatch() {
+        use super::{CoreKpm, KpmClient, KpmConfigError};
+        use std::os::fd::AsRawFd;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vpnhide-external-lock-{}-{nonce}",
+            std::process::id()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        let client = CoreKpm {
+            client: KpmClient::KpatchCli {
+                path: "/must-not-run".into(),
+            },
+            lock_path: path.clone(),
+        };
+        let Err(busy) = client.observe_managed() else {
+            panic!("runtime observation ignored an external KPM lock");
+        };
+        assert_eq!(
+            busy.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let busy = client.verify_live().unwrap_err();
+        assert_eq!(
+            busy.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let result = client.configure_once(
+            &path.with_extension("no-ctl"),
+            "vpnhide 2 config\ndebug 0\nend 0\n",
+        );
+        assert!(
+            matches!(result, Err(KpmConfigError::BeforeDispatch(ref error)) if error.contains("os error 11"))
+        );
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn released_local_observation_does_not_keep_its_flock_in_a_pre_exec_child() {
+        use super::KpmCtlLock;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vpnhide-kpm-inherited-{}-{nonce}",
+            std::process::id()
+        ));
+        let owner = KpmCtlLock::acquire_at(&path, true).unwrap();
+        // SAFETY: the child only pauses until killed; it runs no Rust code or
+        // unrelated destructors after fork in this multithreaded host test.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0);
+        if child == 0 {
+            loop {
+                unsafe { libc::pause() };
+            }
+        }
+        drop(owner);
+        let replacement = KpmCtlLock::acquire_after_local(&path);
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            while libc::waitpid(child, std::ptr::null_mut(), 0) < 0 {
+                if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+        }
+        assert!(
+            replacement.is_ok(),
+            "released observation still owns the file lock: {:?}",
+            replacement.err()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn runtime_observation_admission_and_delivery_wait_for_local_stats() {
+        use super::{CoreKpm, KpmClient};
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vpnhide-observe-deliver-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let program = root.join("kpatch");
+        super::write_test_kpatch(
+            &program,
+            r#"#!/bin/sh
+case "$1 $2" in
+  "kpm num") printf '1\n' ;;
+  "kpm list")
+    : > "${0%/*}/observing"
+    while [ ! -f "${0%/*}/release" ]; do sleep 0.01; done
+    printf 'vpnhide\n'; exit 0 ;;
+  "kpm ctl0") case "$4" in
+    "vpnhide 1 status") printf 'vpnhide 1 status\nbackend 0x1\nkver 0x60100\nhooks 0x3ff\nerror 0x0\n' ;;
+    "vpnhide 1 stats") printf 'vpnhide 1 stats\n' ;;
+    "vpnhide 2 config"*) printf 'config\n' >> "${0%/*}/dispatched" ;;
+  esac ;;
+esac
+"#,
+        );
+        let client = || CoreKpm {
+            client: KpmClient::KpatchCli {
+                path: program.clone(),
+            },
+            lock_path: root.join("control.lock"),
+        };
+        let counters = client();
+        let reader = std::thread::spawn(move || counters.read_state());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !root.join("observing").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(root.join("observing").exists());
+        let observer = client();
+        let observation = std::thread::spawn(move || observer.observe_managed());
+        let admission = client();
+        let verifier = std::thread::spawn(move || admission.verify_live());
+        let delivery = client();
+        let ctl = root.join("no-kernel-ctl");
+        let (finished, result) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            finished
+                .send(delivery.configure_once(&ctl, "vpnhide 2 config\ndebug 0\nend 0\n"))
+                .unwrap();
+        });
+        assert!(
+            result
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err()
+        );
+        assert!(!root.join("dispatched").exists());
+        std::fs::write(root.join("release"), "").unwrap();
+        let stats = reader.join().unwrap().unwrap();
+        assert!(stats.is_some_and(|text| text.contains("vpnhide 1 stats")));
+        assert!(matches!(
+            observation.join().unwrap().unwrap(),
+            super::KpmRuntimeObservation::Present(Ok(_))
+        ));
+        let delivered = result
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let verified = verifier.join().unwrap();
+        writer.join().unwrap();
+        let writes = std::fs::read_to_string(root.join("dispatched"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            matches!(verified, Ok(super::KpmLiveCheck::Compatible { .. })),
+            "live check failed during boot admission: {verified:?}"
+        );
+        assert!(delivered.is_ok(), "delivery failed: {delivered:?}");
+        assert_eq!(writes.unwrap(), "config\n");
+    }
+
+    #[test]
+    fn selected_load_refuses_a_backend_that_became_live_before_dispatch() {
+        use super::{CoreKpm, KpmClient};
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vpnhide-kpm-load-race-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let program = root.join("kpatch");
+        super::write_test_kpatch(
+            &program,
+            r#"#!/bin/sh
+case "$1 $2" in
+  "kpm num") printf '1\n' ;;
+  "kpm list") printf 'vpnhide\n' ;;
+  "kpm ctl0") printf 'vpnhide 1 status\nbackend 0x1\nkver 0x60100\nhooks 0x3ff\nerror 0x0\n' ;;
+  "kpm load") printf 'load\n' > "${0%/*}/dispatched" ;;
+esac
+"#,
+        );
+        let client = CoreKpm {
+            client: KpmClient::KpatchCli { path: program },
+            lock_path: root.join("control.lock"),
+        };
+        let error = client
+            .load_selected(&root.join("ctl"), &root.join("not-loaded.kpm"), false)
+            .unwrap_err();
+        assert!(error.to_string().contains("became live after selection"));
+        assert!(!root.join("dispatched").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn state_snapshot_deadline_stops_multi_page_reads_without_leaving_a_worker() {
+        use super::{CoreKpm, KpmClient};
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vpnhide-kpm-state-budget-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let program = root.join("kpatch");
+        super::write_test_kpatch(
+            &program,
+            r#"#!/bin/sh
+case "$1 $2" in
+  "kpm num") printf '1\n' ;;
+  "kpm list") printf 'vpnhide\n' ;;
+  "kpm ctl0") case "$4" in
+    "vpnhide 1 status") printf 'vpnhide 1 status\nbackend 0x1\nkver 0x60100\nhooks 0x3ff\nerror 0x0\n' ;;
+    "vpnhide 1 stats"*)
+      printf 'page\n' >> "${0%/*}/pages"
+      printf 'vpnhide 1 stats\n0x2800 0x0:0x1\npage 0x0 0x2800 0x1' ;;
+  esac ;;
+esac
+"#,
+        );
+        let client = CoreKpm {
+            client: KpmClient::KpatchCli { path: program },
+            lock_path: root.join("control.lock"),
+        };
+        // Expire at the first page, even if the earlier real CLI processes
+        // took longer to start than the entire former 250 ms test budget.
+        let pages = root.join("pages");
+        let start = std::time::Instant::now();
+        let error = client
+            .read_state_with_clock(|| {
+                if pages.exists() {
+                    start + super::CHILD_COMMAND_TIMEOUT
+                } else {
+                    start
+                }
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert_eq!(std::fs::read_to_string(pages).unwrap(), "page\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod inventory_contract_tests {
+    use super::*;
+    fn fixture(body: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "vpnhide-kpm-inventory-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("kpatch");
+        write_test_kpatch(&path, &format!("#!/bin/sh\n{body}\n"));
+        path
+    }
+    #[test]
+    fn inventory_only_absence_preserves_observation_without_inventing_a_management_adapter() {
+        assert!(
+            CoreKpm::connected(KpmRuntimeProbe::InventoryOnly {
+                loaded: false,
+                detail: "read-only inventory".into()
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            CoreKpm::connected(KpmRuntimeProbe::InventoryOnly {
+                loaded: true,
+                detail: "unmanaged live KPM".into()
+            })
+            .is_err()
+        );
+        assert!(
+            CoreKpm::connected(KpmRuntimeProbe::Unrecognized("unknown inventory".into())).is_err()
+        );
+    }
+
+    #[test]
+    fn hello_requires_the_actual_protocol_echo_even_when_cli_exits_zero() {
+        for echo in [
+            "",
+            "inactive",
+            "usage: kpatch hello",
+            "hello2026",
+            "hello1158",
+        ] {
+            let path = fixture(&format!("printf '%s\\n' '{echo}'"));
+            assert_eq!(
+                kpatch_hello(&path).is_ok(),
+                matches!(echo, "hello2026" | "hello1158")
+            );
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+    #[test]
+    fn cli_zero_exit_is_not_a_successful_inventory_when_num_is_negative_or_list_is_partial() {
+        for (count, list, expected) in [
+            ("0", "", Some(false)),
+            ("1", "vpnhide", Some(true)),
+            ("1", "other", Some(false)),
+            ("-95", "", None),
+            ("1", "", None),
+            ("2", "vpnhide", None),
+        ] {
+            let path = fixture(&format!(
+                "case \"$1 $2\" in\n'kpm num') printf '%s\\n' '{count}';;\n'kpm list') printf '%s' '{list}';;\nesac"
+            ));
+            assert_eq!(kpatch_kpm_list_contains(&path).ok(), expected);
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
     }
 }

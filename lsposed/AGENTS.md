@@ -1,10 +1,14 @@
 # lsposed module — architecture & reuse rules
 
-Scoped guidance for the Kotlin module (LSPosed hooks + Compose target-picker
-app). Read before adding code here. The point of this file: stop the
-duplication / god-function drift that AI-assisted edits cause when each change
-only sees its local neighbourhood. **Reuse the abstractions below — don't
-reinvent them.** `grep` for an existing helper before writing a new one.
+Read the [repository rules](../AGENTS.md), [product goals](../docs/product.md)
+and [architecture map](../docs/architecture.md) first. Reuse an existing helper
+where it fits. Check the production Kotlin caller and generated Rust binding
+together. This guide describes current APIs. See [0006](../docs/rfcs/0006-core-state.md)
+for the planned retirement of ordinary receipts. Do not create new receipt
+consumers. [0008](../docs/rfcs/0008-self-test-and-dashboard.md) defines Dashboard
+semantics. [0009](../docs/rfcs/0009-release-and-compatibility.md) puts update
+checks and Android notifications in the APK. Respect consent and platform
+permissions. Do not start a self-test from an ordinary screen read.
 
 ## Where things live
 
@@ -16,61 +20,60 @@ model together:
 |---|---|
 | `hook/` | everything LSPosed loads into `system_server` |
 | `picker/` | the Hiding tab: app list, target model, per-app caches |
-| `diagnostics/` | the check suite, the canonical report, the Diagnostics screen |
+| `diagnostics/` | retained Core evidence, Android worker observations and the Diagnostics screen |
+| `migration/` | Android adapters for shared Rust legacy previews and strict canonical import; bounded SAF reads and UI dialogs |
 | `settings/` | Settings and its sub-screens, plus the UI preference store |
 | `debug/` | the bundle, the logcat recorder, kernel-image export |
 | `statistics/`, `startup/` | the Statistics tab; MainActivity and startup wiring |
-| `ui/`, `checks/`, `generated/` | design system, the JNI probe binding, codegen |
+| `ui/`, `generated/` | design system and codegen |
 
 What stays in the root package is the shared vocabulary both sides use —
 `CanonicalConfigData`, `StorageConfig`, `ShellUtils`, `RootSnapshotCache`, `HookMaskData`, `HookRegistry`,
 `DashboardData`, the agent bridge. Moving those buys import churn and nothing
 else; they belong to no single feature.
 
-## "Diagnostic" names seven different things
+## Diagnostic ownership
 
-The word got attached to every layer that answers "what is going on", so the
-name alone will not tell you which one you are looking at. Nothing here is
-misplaced — they genuinely are all diagnostics — but know which is which before
-you add to any of them:
+Core owns autonomous execution and assessment. `DiagnosticsCache` and
+`AutonomousDiagnosticSnapshotOwner` expose retained accepted evidence to screens,
+agent and exports; reads never admit a run. `FrameworkFixtureWorker` performs
+bounded real Android observations. `HookDiagnostics` and `NetworkViewCapture` are
+manual forensic adapters, not verdict owners. No foreign-VPN/split-tunnel gate or
+main-process diagnostic executor remains. See `docs/diagnostics.md`.
 
-| name | what it actually is |
-|---|---|
-| `DiagnosticsScreen`, *Detailed diagnostics* | the user-facing check suite |
-| `DiagnosticsCache`, `DiagnosticDomain`, `DiagnosticRunCoordinator` | the **run state** of that suite: identified, process-owned runs (`DiagnosticRunView`) folded with the observations into one `DiagnosticPresentation`, classified once into a `Situation` |
-| `DiagnosticReport`, `buildDiagnosticReport`, `DiagnosticCheck` | the **canonical model** the screen and the bundle both render — see `docs/diagnostics.md` |
-| `DiagnosticGate`, `RoutingGateCache`, `resolveDiagnosticGate` | the **precondition** for a meaningful run (VPN up, this app routed) — not a check |
-| `HookDiagnostics`, `ConnectivityAttachDiagnostics`, `KpmDiagnostics` | attach/telemetry for the hooks themselves; **not part of the suite** |
-| `writeDiagnosticZip`, `debug/` | the export — the artifact is the *debug bundle* (`docs/debug-bundle.md`) |
-| `app_scan_diagnostics`, `kmod_diag` | section names inside that bundle |
-
-The pair worth keeping straight: `DiagnosticsCache` holds a **run**,
-`RoutingGateCache` holds a **precondition**, and only the second is derived from
-the canonical config (so only the second is refreshed after a write).
-
-## Two processes, one APK
+## Process boundaries in one APK
 
 The single most important thing about this module: `hook/` is loaded by LSPosed
-**into `system_server`**; everything else runs in the app process. So `hook/`
+**into `system_server`**. Compose and editors run in the main app process.
+The dedicated `:diagnostics` service runs separately. The `hook/` package
 carries no Compose, no Activity, no app resources — and nothing outside it may
 touch `de.robv.android.xposed` (absent in the app process). The shared vocabulary
 they both use (canonical-config parsing in `CanonicalConfigData`, mask vocabulary in `HookMaskData`, `LsposedStats`,
 `LogTags`) stays in the root package. `HookPackageBoundaryTest` enforces both
 directions, since `internal` is module-wide and the compiler will not.
 
+`HookEntry` gates server-only class loading; `SystemServerHooks` owns the actual
+hook installation. Keep their optimizer boundary in `proguard-rules.pro`.
 `assets/xposed_init` names the entry class (`…vpnhide.hook.HookEntry`) and
 `proguard-rules.pro` keeps it — moving or renaming it means editing both.
 
 ## Data flow
 
-- **Read path:** one batched root shell → `RootSnapshotCache` → typed snapshots
+- **Read path:** one persistent process `CoreSession` publishes confirmed config,
+  debug lease, autonomous diagnostics and the native read model. Heavy batched core
+  `RootSnapshot` probes supply inventory/counters/forensic details to typed snapshots
   (`DashboardState`, `TargetsSnapshot`) derived in pure functions → Compose.
-  Root-derived projections carry the source observation ID. Dependent invalidation
+  Root-derived projections carry the source observation ID and the accepted typed
+  publication, joined identically after a fresh or seeded probe. Current native
+  observation, desired config, delivery receipts and actual measurements are
+  separate evidence. Dependent invalidation
   rejects obsolete loads; retained last-good screen values can temporarily belong
   to different observations while refreshes finish.
 - **Write path:** field intents → process-owned `CanonicalConfigRepository` /
-  `ConfigCoordinator` → fresh canonical read → tracked root phases for JSON,
-  secret/cleanup and native/ports activation. Switches observe coordinator intent
+  `ConfigCoordinator` → one atomic typed field batch against fresh core state.
+  Core owns the phase plan and durable recovery; the app has no phase executor or
+  `CoreConfigIo`. Explicit import/bootstrap and SuperKey/cleanup use durable generated
+  `CoreCommand` variants. Ordinary field edits use `saveFields` and a direct result. On disconnect use `readSettledState` without replay. Switches observe coordinator intent
   and confirmed values; Activity `CanonicalEditorViewModel` instances retain
   drafts and register conflicts. Observation refresh happens separately. LSPosed
   reads canonical JSON directly from `system_server`. See
@@ -87,58 +90,62 @@ directions, since `internal` is module-wide and the compiler will not.
   loading needs application context plus restart state. Readiness must use `current`,
   not retained `value`. See `docs/observation-coordinator.md` for lifecycle and
   publication rules. Diagnostic runs are a separate domain, not an observation cache.
-- **`DiagnosticDomain` / `DiagnosticsCache`** — the one owner of the
-  self-test suite. `DiagnosticDomain` is the domain wired from its inputs
-  (observation flows, a `DiagnosticRunIo`, a scope, clocks), so
-  `DiagnosticDomainTest` drives it exactly as production does with plain state
-  flows and a fake helper; `DiagnosticsCache` is only the production wiring.
-  Consume `DiagnosticSnapshot` when values must agree: it owns accepted inputs,
-  presentation and Situation, and publishes before terminal handles complete.
-  Bridge/export use its acceptance barrier; do not assemble independent flow values.
-  It executes the pure `reduceDiagnosticRun` with identified effects on the
-  process scope; a waiter detaching never cancels a run, and a retry is a new run.
-  A suite starts in exactly three ways: `DiagnosticsCache.run` (startup intent:
-  the first suite of the process, a join or a read afterwards),
-  `retryDiagnosticsAndDashboard` (the one explicit entry point: Retry on both
-  screens, pull-to-refresh, the post-reset re-check) and the owed confirmation
-  (`owedConfirmation` in `DiagnosticConfirmationData.kt`: one automatic run per
-  measurement key nothing covers). Never launch `runCoreChecks` from a screen,
-  never request a run from a cache refresh hook, and never add an edge-triggered
-  "the gate changed, run a suite" path — feed the observation and let the rule
-  decide. Anything that must agree with the presentation (the Dashboard tiles
-  and banners: `assembleDashboardState`) is projected from it, never cached
-  beside it.
-  The probe plan and per-run outcomes are keyed by the stable check ids in
-  `NATIVE_CHECKS` / `NATIVE_EXTRA_CHECKS` / `CORE_JAVA_CHECKS` / `EXTRA_JAVA_CHECKS`
-  — a new probe is a new spec entry with an id, not a bare list item.
-  Config operations reach the suite only through `DiagnosticImpactObserver`
-  (registered by `CanonicalConfigRepository`): relevance is decided by the pure
-  `operationAffectsSelfMeasurement`, so a new kind of write must be classified
-  there, never by adding a wait or a retry to a screen.
-- **`RootSnapshotCache`** — the single batched root read. Need new system state
-  on the Dashboard/Hiding path? Add a section to its shell snapshot; don't
-  add an ad-hoc `suExec` that races the snapshot. The deliberate exception is
-  `RoutingGateCache`: its foreground `AppVpnStatePoller` uses the narrow Rust
-  `observe app-vpn-state` helper because app-scoped VPN membership changes must
-  not refresh or depend on the heavy root snapshot.
-- **`ShellUtils`** — `suExec`, and the parsers `parseConfigLines`,
-  `parseKeyValueLines`, `parsePackageUidMap`. **Never write another `pm list`
+- **`DiagnosticsCache` / `AutonomousDiagnostics`** — subscribe to the Core-owned
+  retained run and assessment. `AutonomousDiagnosticSnapshotOwner` accepts Core,
+  config and root source identities in one immutable packet. Reads, startup,
+  opening tabs, export and agent state perform no diagnostic admission.
+  `retryDiagnosticsAndDashboard` is the explicit user request; process-owned
+  pending taps coalesce, and request replies never publish results. Core owns
+  required checks, attribution, completeness, verdict, cleanup and cache.
+  Render `AutonomousDiagnosticSnapshot`; preserve historical evidence with its
+  currentness and root-join qualifications. Missing proof is unverified, never
+  green. The old local DiagnosticDomain/coordinator is removed; do not restore it or use foreign-VPN routing as a prerequisite.
+- **`RootSnapshotCache`** — the batched heavy root read (core's `RootSnapshot`
+  probe). CoreSession owns current config, native selection and diagnostic evidence; do not
+  derive a competing authority from a retained root snapshot. Need new detail on the Dashboard/Hiding path? Add a section to
+  core's root snapshot (`crates/core-daemon/src/device_probes/root_snapshot.rs`);
+  don't add another root read that races the snapshot. No foreign-VPN readiness listener remains.
+- **Core installation** — use the same verified download for both methods.
+  The only APK process launch allowed by `tests/check_no_root_exec.sh` is
+  `RootCoreInstaller` after the user chooses direct mode and taps Install or
+  Update. Keep root probes, arbitrary ZIPs, background installation and automatic
+  retries out of this path. See [0009](../docs/rfcs/0009-release-and-compatibility.md#updates-and-notifications).
+- **`core/CoreRoot`** — bounded generated `CoreDiagnosticProbe` reads, logcat
+  commands and debug leases over the shared core session. Privileged mutations
+  use generated `CoreCommand` through the config coordinator. A new root read is
+  a new core probe, never a shell line. Do not add serialized JSON control codecs:
+  config, commands, publications, refusals and receipts cross UniFFI as generated
+  records/enums; raw text belongs to import/export and forensic probe payloads.
+- **`ShellUtils`** — startup readiness and a fixed Core self-target request; no
+  app-derived bootstrap replacement or legacy-import orchestrator. Also the parsers
+  `parseConfigLines`, `parseKeyValueLines`, `parsePackageUidMap` (no shell
+  despite the name). Package rows, UID union and per-user scan status now delegate
+  to `native-policy::package_inventory` through local typed FFI; profile display
+  names/kinds and in-process Android acquisition remain adapters. **Never write another `pm list`
   or `key=value` parser** — there used to be four; there is now one of each.
-- **`ConfigChannels`** — the one place that invokes the single active native
-  activator — folding `kmod > KPM > Zygisk` down to the first installed,
-  non-disabled backend — after the canonical JSON changes; the ports activator
-  is invoked alongside it. Save, the debug toggle, and startup reconcile go
-  through it. **Don't** hand-build per-backend runtime config in Kotlin; the
-  activators derive each backend's wire from the canonical JSON.
-- **`CanonicalConfigRepository`** — all app configuration writes, superkey and
-  cleanup actions, and activation go through its coordinator. Submit field intent
-  or a pure transform of the fresh config; never save a cached full snapshot or
-  call a config/activation shell through `suExec`. Root outcome can be unknown:
-  preserve phase evidence and let the coordinator reconcile it.
-- **`CanonicalConfigData` / `StorageConfig` / `ShellCommandBuilders`** — shared canonical JSON models/parsing, app-side storage builders,
-  migration helpers, and root-safe file writes (`buildCanonicalConfigWriteCommand`
-  in `StorageConfig` wraps the generic `buildAtomicSystemDataRawWriteCommand` in
-  `ShellCommandBuilders`). The canonical JSON is the persistent
+- **`ConfigChannels`** — the automatic hidden-package refresh. Startup reads core
+  state without forcing `RepairActivation`; repair stays an explicit command. Delivery to the native backend and Ports is core's
+  job: it applies each saved config to the one backend it selected this boot.
+  **Don't** hand-build per-backend runtime config in Kotlin; core derives each
+  backend's wire from the canonical JSON.
+- **`CanonicalConfigRepository`** — all app configuration intent, superkey and
+  cleanup actions, and explicit repair go through its coordinator. Submit field
+  intent or a pure transform; never save a cached full snapshot. Ordinary writes
+  use typed Batch, full Replace is import/bootstrap only. Preserve core phase
+  evidence. Unknown submission recovery queries the same core-issued op ID; compound commands
+  must never be blindly replayed. See `docs/core-architecture.md`.
+- **`CanonicalEditData`** — UI intent/draft adapters delegate pure reduction,
+  field diffs, write paths and validation to `core-rpc::config_edit` through
+  local generated UniFFI. Reuse this owner; do not restore Kotlin merge/diff or
+  schema-validation policy. Explicit same-value intent and UI draft protection
+  remain app responsibilities; preview does not replace Core admission.
+- **`CanonicalConfigData` / `StorageConfig`** — shared canonical JSON models/parsing,
+  local FFI adapters for `core-rpc::config_selection` role builders, picker Save
+  and manual/auto-hidden reconciliation, plus migration adapters. Preserve partial
+  inventory and debug-intent semantics; do not recreate their Kotlin policy.
+  The hook's direct read parser stays isolated from new app-only FFI calls.
+  The app never writes the file
+  itself: core does, atomically, for each accepted edit. The canonical JSON is the persistent
   target config; legacy `targets.txt` / UID files are migration inputs or
   derived runtime state, not app-owned user config.
 - **`TargetPickerScaffold`** — `TargetPickerScreen<T>`, `TargetRowShell`,
@@ -148,9 +155,10 @@ directions, since `internal` is module-wide and the compiler will not.
   `MaterialTheme.colorScheme.errorContainer` etc. for status; Material You
   remixes them off-meaning), `StatusBanner`, `FileSaveShareRow`,
   `shareFileViaProvider`.
-- **`NativeChecks`** — `NATIVE_CHECKS` is the single probe list (Dashboard
-  summary + Diagnostics share it); `CheckStatus.toPassed()` is the single
-  tri-state mapping.
+- **`NativeStatusSnapshot`** — immutable copies of Core's native selection,
+  attempts/provenance, delivery, runtime and setup projection. Do not restore a
+  Kotlin backend selector or derive policy requirements from installed hooks.
+- **`NativeChecks`** — forensic vector/registry metadata only, no local suite or verdict.
 - **`DashboardIssue` / `dashboardIssues`** — every dashboard banner is decided
   here, purely, from a `DashboardFacts`; `toMessage` (in
   `DashboardIssueRender.kt`) is the only half that words it. A new banner is a
@@ -158,36 +166,28 @@ directions, since `internal` is module-wide and the compiler will not.
   `res.getString` inside `loadDashboardState`, which is what made the guard list
   untestable for a year. Emission order in `dashboardIssues` is what the user
   sees; `DashboardIssuesTest` pins it.
-- **`Situation` / `situation()`** (`diagnostics/SituationData.kt`) — what the
-  user is looking at, classified once from the `DiagnosticPresentation` in one
-  precedence; the Dashboard hero (`heroVisual`) and the Diagnostics banner
-  (`diagnosticScreenDecision`) are wording maps over it and decide nothing.
-  A new state is a new `Situation` case plus its branch in both maps — never a
-  second precedence in a screen, and never a `res.getString` in the classifier.
-  `SituationDataTest` pins the scenario table of
-  `docs/notes/ui-state-presentation-review.md`.
-- **`watchSystemDataDir`** — the shared `/data/system` FileObserver factory for
-  the three system_server watchers (HookEntry / PackageVisibilityHooks /
-  HookLog).
+- **`watchSystemDataDir`** — one shared `/data/system` FileObserver for
+  SystemServerHooks, PackageVisibilityHooks, HookLog and FrameworkFixtureHooks.
+  It dispatches each consumer's event mask and polls config/fixture metadata
+  once per second as a missed-event fallback. Reuse it for this directory.
 - **`VpnHideLog` / `HookLog`** — gated logging; don't `Log.*` directly on hot
   paths (stealth).
 
 ## Rules
 
-- **Pure logic goes in top-level functions in `*Data.kt`, with a unit test** —
-  not inside a composable or an orchestrator. `classifyKmodProblem`,
-  `resolveLsposedState`, `buildNativeInstallRecommendation`, `dashboardIssues`
-  are the pattern: data in, data out, no Android deps, tested. The recurring
-  shape is classify-then-render — a pure function returning a decision, and a
-  thin one turning it into strings. There is no Robolectric here, so anything
-  that takes a `Context` or `Resources` is a function no test will ever cover:
-  keep those as small as the wording itself. This is what keeps orchestrators
-  (`loadDashboardState`) from rotting back into god-functions.
+- **Domain policy belongs in shared Rust.** Reuse Core/shared crates for backend
+  selection, limits, UID accounting, validation and diagnostic assessment. Kotlin
+  must not add a parallel classifier or verdict owner. Pure Android presentation
+  and draft transformations belong in top-level `*Data.kt` functions with tests;
+  `resolveLsposedState` and `dashboardIssues` are examples of the remaining UI
+  adapters, not permission to recreate removed backend classifiers. Keep resource
+  rendering thin and retire obsolete branches and all localized strings with the
+  replaced UI path. Current distribution offers only the full Core package;
+  historical backend metadata does not authorize separate backend downloads.
 - **Keep functions short** (detekt fails new non-`@Composable` methods over
   ~60 lines). If an orchestrator grows, extract a pure helper.
-- **Add a unit test** for any new pure function (JUnit, `src/test`; run shell
-  fragments through `ProcessBuilder("sh", ...)` like `ShellCommandBuildersTest`).
-- **`grep` before adding** any parser / formatter / shell-builder / status
+- **Add a unit test** for any new pure function (JUnit, `src/test`).
+- **`grep` before adding** any parser / formatter / status
   colour — it probably already exists above.
 - **Changing a `@Serializable` type that reaches the debug bundle bumps the
   bundle schema.** `BundleSchemaGoldenTest` pins the serialized shape; when it
@@ -199,6 +199,13 @@ directions, since `internal` is module-wide and the compiler will not.
   the fully-qualified class name, which changes the moment the class moves.
 
 ## Quality gates
+
+- **Native build inputs:** keep the common `coreFfiCrates` input set in
+  `app/build.gradle.kts` aligned with core-ffi's production/build path dependencies
+  (inspect `cargo metadata` when changing that graph). Android JNI and host
+  bindings use the same set, workspace manifest/lockfile, public trust export and
+  build sequence. Do not add the dev-only root engine to APK dependencies. Cargo
+  cannot notice a changed crate or build environment when Gradle skips its task.
 
 - **ktlint** — formatting/style. Pre-commit hook (`.githooks/pre-commit`) + CI.
   Fix with `ktlint --format "lsposed/**/*.kt"`.

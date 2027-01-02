@@ -4,7 +4,7 @@ A third native backend alongside the kretprobe `.ko`. Same job — hide VPN
 interfaces from selected UIDs at the kernel level — for the kernels the
 `.ko` **can't** serve.
 
-> **Just using the app?** See **[Install the KPM backend](../../docs/help/en/kpm-install.md)** (or the in-app **Help & guide**) for the KernelPatch-runtime and SuperKey steps. This README is for building and understanding the module.
+> **Using VPN Hide?** Install the matching APK and unified Core ZIP from [the main guide](../../README.en.md#install). The KPM payload is already bundled; a compatible authenticated KernelPatch runtime is a separate prerequisite, not a second VPN Hide ZIP.
 
 ## Why a KPM at all
 
@@ -47,6 +47,30 @@ kmod/
 | Filtering algorithms | ✅ `shared/vpnhide_logic.h` | seq-buffer compaction, UID parse — freestanding, included by both backends |
 | Hook glue / struct access / control | ❌ per-backend | incompatible include worlds (`<linux/*.h>` vs KernelPatch `-nostdinc`) |
 
+`dev_seq_show` and `if6_seq_show` filter `/proc/net/dev` and
+`/proc/net/if_inet6` with the interface and IPv6-address selection masks.
+The QEMU comparisons verify both files and ordinary loopback rows across
+separate RAW and protected boots.
+
+Native ARM64 SIOCGIFCONF NULL queries use `ifconf_count.h`: a bounded RTNL walk
+of the **socket's** namespace through no-fault reads. The walker checks linked-list
+backlinks, address/device ownership, terminated labels and equality with the
+original kernel count before changing the returned length. Two validated layouts
+are still ambiguous and refuse a rewrite. This matters for Android 12/13 5.10,
+whose `net_device.ip_ptr` differs within the same Linux minor family. Missing
+helpers or an unrecognized vendor layout leave the original response intact;
+they do not prove concealment. The existing filled-buffer compactor remains
+required. Hooking a symbol named `inet_gifconf` was insufficient on the tested
+5.10 Full LTO kernel and is not used by this implementation.
+
+The [dated qualification record](../../docs/archive/2026-11-03-kpm-ifconf-qualification.md)
+lists the independently derived offsets and RAW/protected evidence. Reproduce
+modern layout facts with `test/abi/ifconf-offsets.c` against actual prepared
+kernel headers/configuration. `test_ifconf_count.c` executes the production walker
+over independent golden memory fixtures, including faults, cycles, mismatched
+counts, a different socket namespace and ambiguous candidates. These checks do
+not qualify Android process/SELinux behavior or 32-bit compat SIOCGIFCONF.
+
 The implementation relies on four design rules:
 
 1. **One source + a runtime `kver` offset table** (`kver_offsets.h`) produces
@@ -58,10 +82,14 @@ The implementation relies on four design rules:
 3. **Reuse the generated matcher** — gets the `if<N>` pattern (#86) the
    generated interface list defines; `rt_fill_info` remains unhooked because
    its argument/register mapping is not stable across tested kernels.
-4. **Prefer the kernel's user-copy wrappers.** If a build inlines those
-   wrappers and exposes only the raw architecture routines, the KPM uses the
-   raw routines only on 4.4/4.9/4.14/4.19 (where they bracket user access themselves)
-   or when the kernel reports hardware PAN support.
+4. **Use kernel helpers that accept the requested length.** On GKI 5.10 and
+   5.15, full LTO can leave local copies of the inline wrappers specialized
+   for fixed lengths. Use the kernel's no-fault helpers for existing buffers.
+   The socket option can require a page fault on first access, so use
+   `memdup_user` and `kfree` when available to snapshot the bounded name or
+   index in the calling task. Other families keep the generic wrappers.
+   A missing helper can use the architecture routines only on 4.4/4.9/4.14/4.19
+   (where they bracket user access themselves) or with hardware PAN support.
 
 ## KernelPatch API used
 
@@ -92,86 +120,62 @@ To test against a different KernelPatch checkout, override `KP_DIR`:
 make -C kmod kpm KP_DIR=/path/to/KernelPatch
 ```
 
-The flashable module zip is built by:
+The internal assembly input is built by:
 
 ```sh
 python3 kmod/kpm/build.py
 ```
 
-That script builds the Android `kpm` activator, builds `vpnhide.kpm`, stages
-`kmod/kpm/module/`, stamps `module.prop`, and writes `vpnhide-kpm.zip` at the
-repo root. CI uses the same submodule-backed build.
+The resulting `vpnhide-kpm.zip` contains the producer payload/provenance and
+manager metadata used by the assembly tool. It is not a public standalone
+installation. CI assembles it into the complete Core ZIP.
 
-## Deploy
+## Runtime and ownership
 
-A KPM runs on **inline hooks**, which physically require the KernelPatch
-runtime (`kpimg`) to be embedded in the kernel — there is **no** "KPM on a
-stock kernel". The `boot.img` always gets patched; the only question is which
-root solution drives that patch. The `.kpm` itself is the same binary
-everywhere (target the upstream `kpm.h` ABI).
+KPM requires an actual compatible KernelPatch engine; an installed directory or
+manager name is insufficient. Provisioning that engine is a separate component
+and is not bundled into Core. Its offline tooling and remaining acceptance work
+are described in [provisioning](../../provisioning/kpatch-next/README.md).
 
-Supported runtimes — pick whichever matches the device's root:
+Core selects, authenticates and launches its bundled full-policy KPM when it is
+applicable. It delivers control-v2 over the authenticated transport and checks
+runtime evidence. Payload files for other backends are alternatives, not conflicts.
+A preexisting or independently loaded KPM is recovery evidence: it does not stand
+in for a Core launch receipt, and an unknown load never authorizes a second load.
+Loaded kernel hooks can remain until reboot; removing files is not unloading them.
 
-- **APatch / FolkPatch** — KernelPatch is built in; the flashable zip installs
-  as an APatch/APM module, and the vpnhide activator loads/configures
-  `vpnhide.kpm` through direct KernelPatch supercalls with the saved APatch
-  SuperKey or the runtime's trusted `su` token when available.
-- **KernelSU-Next** — flash **KPatch-Next** (one module, no switch to APatch).
-- **Magisk or stock KernelSU** — flash the standalone
-  [KPatch-Next-Module](https://github.com/KernelSU-Next/KPatch-Next-Module).
-  It bundles `kpimg` + `kptools` + `magiskboot`, patches `boot.img` from its
-  WebUI to embed KernelPatch, then (`service.sh`) auto-loads every
-  `/data/adb/kp-next/kpm/*.kpm` on each boot via `kpatch kpm load`. So plain
-  Magisk / KernelSU users get KPM support without changing root solution —
-  the kernel is still patched, it's just automated. (Conflicts with APatch,
-  which already ships KernelPatch.)
-
-Persistence: a one-shot runtime `sc_kpm_load` is **lost on reboot**. The
-vpnhide KPM module therefore ships `vpnhide.kpm` plus boot scripts: KPatch-Next
-loads through the vpnhide activator's `boot-load` phase and its runtime
-`kpatch` CLI, while APatch/FolkPatch defers to the service activator and uses
-the saved SuperKey or trusted `su` token when present. Before either load path
-invokes KernelPatch, the activator validates the leading `major.minor` family
-from `uname -r` against 4.4, 4.9, 4.14, 4.19, 5.4, 5.10, 5.15, 6.1, 6.6, and 6.12.
-The KPM repeats that check from KernelPatch's numeric `kver` at init, which is
-the authoritative safety boundary; userspace preflight provides an actionable
-`unsupported_kernel` status to the app.
-
-Targeting / control plane: our target-UID set is delivered via the module's
-own `KPM_CTL0` supercall. The QEMU harness passes the same control-v2 snapshot
-as load args because it has no userspace ctl0 client during early bring-up —
-this is independent of KPatch-Next's generic `package_config` →
-`kpatch exclude_set <uid>` mechanism. The app stores package roles in
-`/data/system/vpnhide_config.json`; the KPM activator resolves that canonical
-config and pushes the same text wire through APatch/FolkPatch direct supercalls
-or KPatch-Next `kpatch kpm ctl0`.
+The runtime numeric kernel version and actual feature coverage remain safety
+boundaries. Unsupported or unknown layouts stay rejected; installation of a
+package alone does not establish runtime support.
 
 ### Optional filesystem hook loader contract
 
 Optional boot features are outside control v2. When canonical
 `settings.optionalFeatures` contains `filesystem_iface_paths`, the production
-activator passes the exact KPM load argument `filesystem_hiding=1`. When it is
-disabled, the activator passes a null/absent argument; the explicit
+loader (core) passes the exact KPM load argument `filesystem_hiding=1`. When it is
+disabled, core passes a null/absent argument; the explicit
 `filesystem_hiding=0` spelling is also accepted as disabled but is not emitted by
 the shipped loader.
 
-If canonical JSON cannot be parsed during the early boot-load phase, the
-optional feature fails closed to disabled and the baseline KPM still loads.
+If canonical JSON cannot be parsed when core loads the KPM, the optional
+feature fails closed to disabled and the baseline KPM still loads.
 Late-start config delivery reports the parse failure and refuses to apply a
 partial target snapshot.
 
-The argument requests four global hooks: `filename_lookup`, `do_filp_open`,
-`vfs_getattr`, and `iterate_dir`. They install as one optional group; any failure
+The argument requests `filename_lookup`, `do_filp_open` and `vfs_getattr`.
+Through 6.6, directory filtering uses `iterate_dir`. On 6.12 the module
+uses `kernfs_fop_readdir` and `proc_sys_readdir` for listings and also
+checks `user_path_at` for access requests. The compiler can inline the
+generic entry points on that kernel. They install as one optional group. Any failure
 rolls the group back, clears hook bit 27 from the installed mask, and produces
 `partial_hooks` telemetry while leaving the always-on KPM hooks available. The
 control-v2 `filesystem_iface_paths` bit remains the independent per-UID gate.
 Changing the boot feature therefore requires a reboot.
 
-The fixed-name shell lifecycle files contain no policy. Blocking hooks `exec`
-`activator boot-load` or `uninstall`; `service.sh` backgrounds `boot-service`
-and immediately returns to the root manager's sequential script runner. The
-Rust activator owns conflict checks, APatch deferral, status records, and
-cleanup, so outcomes stay typed instead of becoming shell exit-code branches.
+The KPM module ships no shell lifecycle files at all. Core owns conflict
+checks, authentication, the typed load status and cleanup of a removed
+module's state, so outcomes stay typed instead of becoming shell exit-code
+branches.
 
 The headless QEMU harness has no ctl0 userspace client during early bring-up, so
 KPM init additionally accepts a control-v2 snapshot in the load-argument buffer
@@ -196,11 +200,15 @@ offset table but can still fail to register a probe. Therefore:
 
 ## Validation and support boundary
 
-The KPM implements the same 11 always-on logical kernel hooks as the `.ko`,
-including pre-mutation denial of `SO_BINDTODEVICE` and `SO_BINDTOIFINDEX`, plus
-the optional filesystem-path hook group. The bind probe checks socket state
-from another UID so an errno-only override cannot pass. Shared host tests cover
-the filtering and wire-format logic.
+KPM installs ten base hooks and the optional filesystem-path group. Starting
+at Linux 5.3 it also tries to intercept interface binding before socket state
+changes. This is a KPM policy threshold. Upstream Linux relaxed the permission
+check for the first bind in [5.7](https://github.com/torvalds/linux/blob/v5.7/net/core/sock.c#L535-L550).
+On kernels below 5.3 KPM relies on the kernel's own permission check. The bind
+probe checks socket state from another UID. The 4.x TUN tests require the
+same permission denial on both interfaces in both boots. On 5.4 the first
+bind can succeed on some kernels. A permission denial only counts when the
+paired controls confirm it and both boots leave the socket unbound.
 
 CI builds one relocatable `.kpm`, embeds it with KernelPatch, and boots these
 reference images:
@@ -224,7 +232,48 @@ For each image, the harness runs target/non-target A/B checks for interface,
 address, route, policy-rule, ioctl, socket-bind, and filesystem-path behavior
 and checks for a kernel panic. The field offsets in `kver_offsets.h` and the
 versioned `struct file::f_path` references come from the corresponding kernel
-sources and are accepted only after this harness passes.
+sources and are accepted only after this harness passes. The optional
+[vendor kernel regressions](../test/README.md#vendor-kernel-regressions)
+rebuild the three additional layouts below and run the full and paired TUN
+checks on each.
+
+On the four 5.10 and 5.15 GKI references, the [ABI probe](../test/abi/abi-probe.c)
+places `inet6_ifaddr.idev` at 216. Android KABI reserves contribute to the
+136-byte `dad_work` at offset 80. The paired TUN check reads IPv6 addresses
+directly through netlink. A successful `getifaddrs` test alone missed the
+wrong layout. The same run checks binding to a long ordinary interface name.
+Short names alone missed the fixed-length copy on three of the four builds.
+
+Linux 4.14.186 has a second tested layout for the
+[camellian Android 13 sources](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/f4e416aea06c81f1e661d0524c0554f0538d11cb).
+This build combines batch RX, bridge netfilter and Clang CFI. KPM requires
+the matching kernel version and the batch RX, RTNL trace, CFI and conntrack
+symbols before using its packet and IPv6 offsets. The IPv4 address count
+requires a unique matching device layout. Both the AOSP reference and the
+vendor network code were exercised in ARM64 QEMU.
+
+Linux 4.19 has two tested network layouts. The AOSP reference uses the older
+route arguments. The [LineageOS MT6785 tree](https://github.com/LineageOS/android_kernel_xiaomi_mt6785/tree/f97aad3ac38091d7e18adcdf822b0e5d3082a43a)
+backports nexthops and `fib_rt_info`. Both report the same packed kernel
+version. KPM checks the IPv4 and IPv6 nexthop helpers together with
+`fib_dump_info_fnhe` and `copy_from_kernel_nofault` before selecting the
+backport layout. A partial nexthop match stops activation before registration.
+The host test covers both layouts and mixed markers. The backport was also
+tested locally in ARM64 QEMU with its original network code and QEMU platform
+drivers. Use `VPNHIDE_QEMU_NATIVE_FIXTURE_MODE=twin` to check IPv6 addresses
+and ordinary routes alongside the full suite.
+
+On Linux 5.4, the [OnePlus SM8350 sources](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8350/tree/21e927b4f4c13414a8bfc8d9b8ed20a1cdc2efa0)
+add a field to `work_struct` for Scheduler Assist. KPM selects the extended
+layout only when both `system_ux_wq` and the [`is_uxwork` accessor](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8350/blob/4272b551d556300601d90087be7577dab65d0351/vendor/oplus/kernel/oplus_performance/sched_assist/sched_assist_workqueue.c)
+are present. The TUN pair checks direct IPv6 netlink enumeration, even when
+`getifaddrs` alone reports no VPN interface.
+
+On ARM64 Cuttlefish with `6.12.74-android16-6`, a separate `RTM_GETADDR` probe
+compared the exact IPv6 bytes of a temporary TUN address. The corrected
+`inet6_ifaddr.idev` offset hides the address from the configured UID for both
+libc and direct syscall collection. The control UID still sees the TUN address,
+and both UIDs see `::1`.
 
 This matrix validates those reference kernel configurations under QEMU. Vendor
 trees can change structure layouts, compiler-generated symbols, configs, or CFI
@@ -233,8 +282,8 @@ selector is a compatibility policy, not certification of every device in that
 range. Test a specific device with an ephemeral KPM load before embedding it.
 
 The KernelPatch submodule makes `make -C kmod kpm` reproducible without an
-external checkout. `kmod/kpm/build.py` packages the same artifact and the
-activator as `vpnhide-kpm.zip`; CI uses those repository entry points.
+external checkout. `kmod/kpm/build.py` packages the same artifact as
+`vpnhide-kpm.zip`; CI uses those repository entry points.
 
 ## Credits
 
@@ -245,3 +294,16 @@ activator as `vpnhide-kpm.zip`; CI uses those repository entry points.
 - [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch) and
   [KernelSU-Next/KPatch-Next](https://github.com/KernelSU-Next/KPatch-Next) —
   KernelPatch runtimes and module APIs used by this backend.
+
+## Diagnostic coverage
+
+Core uses the same [TUN twin](../../docs/diagnostics.md) as the other kernel
+backends. The KPM harness also accepts `VPNHIDE_QEMU_NATIVE_FIXTURE_MODE=twin`
+with `VPNHIDE_NATIVE_FIXTURE_BIN` set to the Core fixture oracle. The baseline
+and protected boots verify leakage and concealment respectively, including
+IPv6 RTM_GETADDR. Both boots still run the standard vector suite.
+On the 6.12.74 Cuttlefish kernel, the earlier four hooks installed successfully
+even when access and directory listing checks exposed the fixture. With the
+6.12 entry points the two-boot test passed on that image and the 6.12.89
+reference kernel under Linux ARM64 QEMU. The equivalent test on Android
+also requires an active Core and an appropriate KPM runtime.

@@ -1,3 +1,8 @@
+> **2.0:** use the matching APK and unified Core ZIP. A compatible builtin driver
+> is adopted by Core; no builtin companion module is required. Bundled ko/KPM/
+> Zygisk alternatives are not conflicts. Old standalone module inventory is kept
+> only for safe migration/recovery, after a verified replacement is ready.
+
 # builtin — in-tree (compile-time) native backend
 
 A fourth native backend for vpnhide, alongside `kmod` (.ko / kretprobes), `kpm`
@@ -29,7 +34,7 @@ mechanism* for the same logic. This mirrors what KPM already did.
 | Config transport | `/proc/vpnhide_ctl` | ctl0 supercall | **`/proc/vpnhide_ctl` (identical)** | reuses kmod's |
 | Wire format | protocol crate (control v2 / telemetry v1) | same | **same** | **yes** |
 
-So the app/activator wire path for `builtin` is byte-identical to `kmod`; only the
+So core's wire path for `builtin` is byte-identical to `kmod`; only the
 `status backend` id differs (`VPNHIDE_BACKEND_BUILTIN = 4`, added append-only to
 `data/hooks.toml`).
 
@@ -67,6 +72,8 @@ stats are preserved.
 | RTNL_FILL_IFINFO (2) | `rtnl_fill_ifinfo` | `vpnhide_should_hide_dev` |
 | INET_FILL_IFADDR (3) | `inet_fill_ifaddr` | `vpnhide_should_hide_dev` |
 | INET6_FILL_IFADDR (4) | `inet6_fill_ifaddr` | `vpnhide_should_hide_dev` |
+| RTNL_FILL_IFINFO (2) | `dev_seq_show` (/proc/net/dev) | `vpnhide_should_hide_dev` |
+| INET6_FILL_IFADDR (4) | `if6_seq_show` (/proc/net/if_inet6) | `vpnhide_should_hide_dev` |
 | FIB_ROUTE_SEQ_SHOW (0) | `fib_route_seq_show` (/proc/net/route) | route/rule predicate (Phase 3b-ii) |
 | IPV6_ROUTE_SEQ_SHOW (1) | `ipv6_route_seq_show` (/proc/net/ipv6_route) | route/rule predicate (Phase 3b-ii) |
 | FIB_DUMP_INFO (7) | `fib_dump_info` (RTM_GETROUTE v4) | route/rule predicate (Phase 3b-ii) |
@@ -74,6 +81,11 @@ stats are preserved.
 | FIB_NL_FILL_RULE (9) | `fib_nl_fill_rule` (policy rules) | route/rule predicate (Phase 3b-ii) |
 | SOCKET_BIND_INTERFACE (25) | `__sys_setsockopt` (SO_BINDTODEVICE/IFINDEX) | `vpnhide_setsockopt_bind` |
 | FILESYSTEM_IFACE_PATHS (27) | `filename_lookup`/`do_filp_open`/`vfs_getattr`/`iterate_dir` | `vpnhide_should_hide_dentry` / `vpnhide_readdir_begin`/`_end` |
+
+Builtin shares the native interface and IPv6 enumeration bits between
+netlink and procfs. The same target masks and counters cover both paths;
+existing Core builds can configure the rebuilt kernel. Proc iteration retains
+its header and ordinary interface records.
 
 In-tree, the trickiest `.ko` hook — SO_BINDTODEVICE — is **simpler and more
 correct**: the patch runs at the syscall call-site in process context *before*
@@ -98,16 +110,17 @@ dance disappears.
 - [x] Phase 3b(iii) — fs call-site patches (filename_lookup, do_filp_open, vfs_getattr, iterate_dir).
       Compile-validated in BOTH configs: FS_HIDING=n (patched fs objects build against header stubs,
       no hook_fs.o) and FS_HIDING=y (real hooks + hook_fs.o), zero warnings.
-- [x] Phase 5a — activator: `activate_builtin` / `boot_service_builtin` / `uninstall_builtin` + `builtin` bin
+- [x] Phase 5a — activator: `activate_builtin` / `boot_service_builtin` / `uninstall_builtin` + `builtin` bin (1.x; superseded in 2.0 by core adoption)
 - [x] Phase 5b — app (Kotlin): `NativeBackendId.Builtin`, snapshot section for the ctl `backend` id
       (disambiguates kmod vs builtin on the shared node), `detectBuiltinModule`, dashboard card
-- [x] Phase 5c — `vpnhide_builtin` companion module (module.prop + boot scripts running the activator)
+- [x] Phase 5c — `vpnhide_builtin` companion module (module.prop + boot scripts running the activator) (1.x; removed in 2.0)
 - [x] Phase 4 — QEMU functional run gate (builtin/test/): boots an Image with CONFIG_VPNHIDE=y and runs
       the shared vector suite. android14-6.1: pass=35 fail=0 panic=0 — every vector hidden for the target
       UID, preserved for the non-target (ioctl/getifaddrs/routes/host-route/rule/fs/all bind cases).
 - [x] Phase 6a — packaging: `builtin/build.py` cross-compiles the `builtin` activator (cargo-ndk) and
       packages `builtin/module/` into `vpnhide-builtin.zip` (KMI-agnostic; no .ko). Feature is now
-      installable end-to-end; changelog fragment added.
+      installable end-to-end; changelog fragment added. (1.x; in 2.0 there is no zip and no
+      `build.py` — core adopts the driver.)
 - [x] Phase 6b (android16-6.12) — DONE. The integration rules derive it from 6.1 (26/30 anchors shared) with 4
       overrides (do_sock_setsockopt bind, const-ifa addr fills, iterate_shared-only readdir). QEMU gate on
       6.12.89: pass=35 fail=0 panic=0. Two KMIs proven end-to-end.
@@ -141,8 +154,8 @@ dance disappears.
 Remaining follow-ups (not blockers for the backend itself):
 - CI coverage for the full-LTO GKI KMIs (5.10 / 5.15) and the from-source legacy KMIs, like the KPM's
   `kpm-qemu-legacy` job. Only 6.1 / 6.6 / 6.12 are gated today.
-- A publish job for `vpnhide-builtin.zip` plus `update-json/update-builtin.json`, so in-app module
-  updates resolve (the zip builds via `builtin/build.py`, but nothing on `main` serves the update JSON yet).
+- (Obsolete in 2.0: there is no `vpnhide-builtin.zip` to publish. Core adopts the driver, and the
+  core module's own update JSON covers updates of the userspace side.)
 
 ### Maintaining call sites
 

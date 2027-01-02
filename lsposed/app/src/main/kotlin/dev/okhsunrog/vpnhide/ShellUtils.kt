@@ -1,12 +1,14 @@
 package dev.okhsunrog.vpnhide
 
-import android.util.Log
+import dev.okhsunrog.vpnhide.core.CoreDiagnostics
+import dev.okhsunrog.vpnhide.core.CoreProbeResult
+import dev.okhsunrog.vpnhide.core.CoreRoot
+import dev.okhsunrog.vpnhide.core.CoreRootEffect
 import dev.okhsunrog.vpnhide.generated.IfaceLists
-import dev.okhsunrog.vpnhide.picker.parsePackageUidLine
 import dev.okhsunrog.vpnhide.picker.parseTargetsSnapshot
+import uniffi.vpnhide_core_ffi.coreParsePackageUidMap
 import java.io.File
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import uniffi.vpnhide_core_ffi.CoreDiagnosticProbe as CoreProbe
 
 private const val TAG = LogTags.APP
 
@@ -21,99 +23,25 @@ internal const val PROC_CTL = "/proc/vpnhide_ctl"
 // Never part of the frozen control/telemetry wire and never parsed — the debug
 // bundle just cats it verbatim, same as kmod_state below.
 internal const val PROC_DIAG = "/proc/vpnhide_diag"
-internal const val PORTS_LOAD_STATUS_FILE = "/data/adb/vpnhide_ports/load_status"
-internal const val PORTS_LOAD_LOG_FILE = "/data/adb/vpnhide_ports/load_log"
-internal const val PORTS_MODULE_DIR = "/data/adb/modules/vpnhide_ports"
-internal const val PORTS_ACTIVATOR = "$PORTS_MODULE_DIR/activator"
-internal const val KMOD_MODULE_DIR = "/data/adb/modules/vpnhide_kmod"
-internal const val KMOD_LOAD_STATUS_FILE = "/data/adb/vpnhide_kmod/load_status"
-internal const val KMOD_LOAD_DMESG_FILE = "/data/adb/vpnhide_kmod/load_dmesg"
 
-// Built-in kernel backend — the fourth native backend. The driver is compiled
-// into the kernel (CONFIG_VPNHIDE=y), so its companion module ships only the
-// userspace activator (no .ko to insmod). It owns the same kernel hooks as the
-// .ko and speaks the same /proc/vpnhide_ctl channel; the `backend 0x4` line in
-// the control status reply is what tells it apart from the loadable .ko (0x0).
-internal const val BUILTIN_MODULE_DIR = "/data/adb/modules/vpnhide_builtin"
-internal const val BUILTIN_LOAD_STATUS_FILE = "/data/adb/vpnhide_builtin/load_status"
+// The required common module. Core is the only
+// writer of config, control nodes, Zygisk targets and Ports rules.
+internal const val CORE_MODULE_DIR = "/data/adb/modules/vpnhide_core"
+internal const val KMOD_MODULE_DIR = "/data/adb/modules/vpnhide_kmod"
+
+// The built-in kernel backend (CONFIG_VPNHIDE=y) has no module at all: the
+// driver is part of the kernel image and core configures it over the same
+// /proc/vpnhide_ctl channel as the .ko; the `backend 0x4` line in the control
+// status reply is what tells it apart from the loadable .ko (0x0).
 internal const val ZYGISK_MODULE_DIR = "/data/adb/modules/vpnhide_zygisk"
 internal const val APP_PACKAGE_NAME = "dev.okhsunrog.vpnhide"
 internal const val ZYGISK_STATUS_FILE_NAME = "vpnhide_zygisk_active"
 internal const val ZYGISK_STATUS_FILE = "/data/user/0/dev.okhsunrog.vpnhide/files/vpnhide_zygisk_active"
 
-// KPM (KernelPatch Module) backend — the third native backend. The KPM has no
-// /proc node; its runtime channel is the kpatch ctl0 supercall, so the app reads
-// load_status for liveness instead of a proc marker.
+// KPM (KernelPatch Module) backend. The KPM has no /proc node; its runtime
+// channel is the KernelPatch ctl0 supercall, which core reads for the snapshot's
+// `kpm_state` section.
 internal const val KPM_MODULE_DIR = "/data/adb/modules/vpnhide_kpm"
-internal const val KPM_LOAD_STATUS_FILE = "/data/adb/vpnhide_kpm/load_status"
-internal const val KMOD_ACTIVATOR = "$KMOD_MODULE_DIR/activator"
-internal const val BUILTIN_ACTIVATOR = "$BUILTIN_MODULE_DIR/activator"
-internal const val KPM_ACTIVATOR = "$KPM_MODULE_DIR/activator"
-internal const val ZYGISK_ACTIVATOR = "$ZYGISK_MODULE_DIR/activator"
-
-/** Default cap on a single su invocation. Most root commands here finish
- *  in milliseconds; this only fires if the su binary is genuinely stuck
- *  (e.g. waiting on a GUI prompt that the user dismissed). */
-internal const val SU_DEFAULT_TIMEOUT_SEC: Long = 10
-private const val SELF_TARGETS_TIMEOUT_SEC: Long = SU_DEFAULT_TIMEOUT_SEC
-
-/**
- * Returns exit code and stdout. Exit code -1 means the su binary
- * couldn't be executed at all (not installed, permission denied, or
- * still running after [timeoutSec] seconds — in which case it gets
- * destroyForcibly()'d so we don't leak the process).
- *
- * Both pipes are drained on dedicated threads — `readText()` directly
- * on `proc.inputStream` would block until EOF, so a hung child means
- * `waitFor(timeout)` is never even reached. The threads exit naturally
- * once the child (or destroyForcibly) closes its pipes.
- */
-internal fun suExec(
-    cmd: String,
-    timeoutSec: Long = SU_DEFAULT_TIMEOUT_SEC,
-): Pair<Int, String> =
-    try {
-        val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-        try {
-            val stdoutHolder = AtomicReference("")
-            val stdoutDrain =
-                Thread {
-                    runCatching { stdoutHolder.set(proc.inputStream.bufferedReader().readText()) }
-                }
-            val stderrDrain = Thread { runCatching { proc.errorStream.readBytes() } }
-            stdoutDrain.start()
-            stderrDrain.start()
-
-            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!finished) {
-                Log.w(TAG, "su exec timed out after ${timeoutSec}s: ${commandPreview(cmd)}")
-                proc.destroyForcibly()
-            }
-            // After destroyForcibly the pipes close and the drains exit;
-            // a 1s join is plenty and bounds the worst case.
-            stdoutDrain.join(1_000)
-            stderrDrain.join(1_000)
-
-            val exit = if (finished) proc.exitValue() else -1
-            exit to stdoutHolder.get()
-        } finally {
-            proc.destroy()
-        }
-    } catch (e: Exception) {
-        VpnHideLog.e(TAG, "su exec failed: ${e.message}")
-        -1 to ""
-    }
-
-private fun commandPreview(cmd: String): String {
-    val preview =
-        cmd
-            .lineSequence()
-            .map { it.trimEnd() }
-            .filter { it.isNotBlank() }
-            .take(12)
-            .joinToString("\n")
-    return if (preview.length <= 800) preview else preview.take(800) + "..."
-}
 
 /**
  * Lines of a vpnhide config file: trimmed, with blank lines and `#`-comments
@@ -146,14 +74,7 @@ internal fun parseKeyValueLines(raw: String): Map<String, String> =
  * and `-f` path-prefixed forms are accepted. Repeated per-user rows and
  * comma-separated `--user all` rows are unioned.
  */
-internal fun parsePackageUidMap(raw: String): Map<String, List<Int>> {
-    val out = LinkedHashMap<String, MutableSet<Int>>()
-    raw.lineSequence().forEach { line ->
-        val parsed = parsePackageUidLine(line) ?: return@forEach
-        out.getOrPut(parsed.packageName) { linkedSetOf() }.addAll(parsed.uids)
-    }
-    return out.mapValues { (_, uids) -> uids.sorted() }
-}
+internal fun parsePackageUidMap(raw: String): Map<String, List<Int>> = coreParsePackageUidMap(raw)
 
 internal fun parseVpnIfaceStates(raw: String): List<Pair<String, String>> =
     raw
@@ -183,8 +104,17 @@ internal fun parseVpnIfaceStates(raw: String): List<Pair<String, String>> =
  * the point of failure (not parsed back out of a string).
  */
 internal enum class SelfTargetFailureKind {
-    /** The root command didn't run: denied, su prompt interrupted, non-zero exit. */
+    /** Core did not answer: the VPN Hide Core module is missing, disabled or not running. */
     RootUnavailable,
+
+    /** The OS refused the app's connection to the Core socket. */
+    CorePermissionDenied,
+
+    /** A matching signed Core from this APK can repair an older worker. */
+    OlderCore,
+
+    /** Do not offer a Core downgrade to an incompatible client. */
+    CoreVersionMismatch,
 
     /** Root worked, but the state probe returned incomplete data (a backend's
      *  section was missing — e.g. a broken/garbled KPM control reply). */
@@ -200,18 +130,12 @@ internal data class SelfTargetPreparation(
     val rootAvailable: Boolean,
     val selfNeedsRestart: Boolean,
     val currentBootId: String?,
-    val pmPackages: String? = null,
-    val pmUsers: String? = null,
-    /**
-     * The complete validated root snapshot sections the preparation read, when it
-     * wrote nothing afterwards: the same command the snapshot cache runs, so the
-     * cache can be seeded whole and the cold start skips a second identical shell.
-     * Null after a config write (the on-disk state changed after the read).
-     */
-    val sections: Map<String, String>? = null,
     val error: String? = null,
     val failureKind: SelfTargetFailureKind = SelfTargetFailureKind.Unknown,
 )
+
+/** This boot's id. World-readable; no root needed. */
+internal fun readBootId(): String = runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrDefault("")
 
 internal fun cleanupStaleZygiskStatus(
     context: android.content.Context,
@@ -233,7 +157,7 @@ internal fun cleanupStaleZygiskStatus(
         knownCurrentBootId
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: suExec("cat /proc/sys/kernel/random/boot_id 2>/dev/null").second.trim()
+            ?: readBootId()
     val stale =
         heartbeatBootId.isNullOrBlank() ||
             heartbeatBootId != currentBootId
@@ -252,157 +176,108 @@ internal fun cleanupStaleZygiskStatus(
 }
 
 /**
- * Ensure the VPN Hide app itself is in the canonical target config.
- * Returns true if self had to be added to any list (= hooks may not be
- * applied to the current process, restart needed for zygisk).
+ * Ask Core to reconcile the managed target if startup has not prepared it.
+ * Core determines whether a source-bound legacy import is required.
+ * A changed managed role conservatively retains the current-process restart hint.
  * Called once at app startup; result is shared with all screens.
  */
-internal suspend fun ensureSelfInTargets(
-    selfPkg: String,
-    timeoutSec: Long = SELF_TARGETS_TIMEOUT_SEC,
-): SelfTargetPreparation {
-    val (sections, loadFailure) = loadStartupRootSections(timeoutSec)
+internal suspend fun ensureSelfInTargets(selfPkg: String): SelfTargetPreparation {
+    val (sections, loadFailure) = loadStartupRootSections()
     if (sections == null) {
-        val failure = loadFailure ?: SelfTargetFailureDetail(SelfTargetFailureKind.Unknown, "snapshot load failed")
-        return selfTargetPreparationFailure(failure.kind, failure.detail)
+        val failure = loadFailure ?: (SelfTargetFailureKind.Unknown to "snapshot load failed")
+        return selfTargetPreparationFailure(failure.first, failure.second)
     }
-    val update = buildCanonicalSelfUpdate(sections, selfPkg)
-    var written = false
-    if (update.writeRequired &&
-        CanonicalConfigRepository.state.value.mode in setOf(ConfigCoordinatorMode.Open, ConfigCoordinatorMode.Missing)
-    ) {
-        writeStartupCanonical(selfPkg, update.legacyImported)?.let {
-            return selfTargetPreparationFailure(SelfTargetFailureKind.ConfigWriteFailed, it)
+    val targets = parseTargetsSnapshot(joinRootSnapshot(sections, CoreSessions.updates.value))
+    val before = targets.canonicalConfig
+    val needsPreparation = before == null || canonicalConfigWithSelfTarget(before, selfPkg) != before
+    if (needsPreparation) {
+        val result =
+            CanonicalConfigRepository.commit(
+                CanonicalMutation(
+                    emptyList(),
+                    bootstrap = true,
+                    source = OperationSource.System,
+                    coupledEffects = listOf(CoreRootEffect.PrepareSelfTargets),
+                    protectAllDrafts = true,
+                ),
+            )
+        if (!result.succeeded) {
+            return selfTargetPreparationFailure(
+                SelfTargetFailureKind.ConfigWriteFailed,
+                "Core self-target preparation: ${result.output.trim()}",
+            )
         }
-        RootSnapshotCache.invalidate()
-        written = true
     }
-    val pmPackages = sections["pm_packages"]?.trimEnd()?.takeIf { it.isNotBlank() }
-    val pmUsers = sections["pm_users"]?.trimEnd()?.takeIf { it.isNotBlank() }
     val currentBootId = sections["current_boot_id"]?.trim()?.takeIf { it.isNotBlank() }
-    VpnHideLog.d(TAG, "ensureSelfInTargets: done, selfNeedsRestart=${update.selfNeedsRestart}")
+    VpnHideLog.d(TAG, "ensureSelfInTargets: done, selfNeedsRestart=$needsPreparation")
     return SelfTargetPreparation(
         rootAvailable = true,
-        selfNeedsRestart = update.selfNeedsRestart,
+        selfNeedsRestart = needsPreparation,
         currentBootId = currentBootId,
-        pmPackages = pmPackages,
-        pmUsers = pmUsers,
-        sections = sections.takeUnless { written },
     )
 }
 
-private data class CanonicalSelfUpdate(
-    val canonical: CanonicalConfig,
-    val selfNeedsRestart: Boolean,
-    val writeRequired: Boolean,
-    /** Non-null when [canonical] already carries a silently imported pre-1.0
-     *  config, so the same write must retire the legacy files. */
-    val legacyImported: LegacyConfigCandidate? = null,
-)
+/**
+ * Why the startup root snapshot did not come back, or null when it did. Core not
+ * reachable is the "install/enable the core module" gate; a protocol skew is the
+ * "update the lagging component" gate; core reached but the probe failing is a
+ * retryable core-side failure, not a missing module.
+ */
+internal fun startupProbeFailure(diagnostics: CoreDiagnostics): Pair<SelfTargetFailureKind, String>? =
+    when (diagnostics) {
+        is CoreDiagnostics.Incompatible -> {
+            val failure =
+                if (diagnostics.core <
+                    diagnostics.app
+                ) {
+                    SelfTargetFailureKind.OlderCore
+                } else {
+                    SelfTargetFailureKind.CoreVersionMismatch
+                }
+            failure to "protocol_skew: core=${diagnostics.core}, app=${diagnostics.app}"
+        }
 
-private data class SelfTargetFailureDetail(
-    val kind: SelfTargetFailureKind,
-    val detail: String,
-)
+        is CoreDiagnostics.Failed -> {
+            val kind =
+                when (diagnostics.status) {
+                    "permission_denied" -> SelfTargetFailureKind.CorePermissionDenied
+                    else -> SelfTargetFailureKind.RootUnavailable
+                }
+            kind to listOf(diagnostics.status, diagnostics.detail).filter { it.isNotBlank() }.joinToString(": ")
+        }
 
-private fun loadStartupRootSections(timeoutSec: Long): Pair<Map<String, String>?, SelfTargetFailureDetail?> {
-    // The same command (including the runtime probe) as RootSnapshotCache, so the
-    // result can seed the cache whole instead of being read a second time.
-    val command =
-        buildRootShellSnapshotCommand(includePmPackages = true, runtimeProbeSource = RootSnapshotCache.runtimeProbeSourcePath)
-    val (exitCode, out) = suExec(command, timeoutSec = timeoutSec)
-    if (exitCode != 0) {
-        VpnHideLog.w(TAG, "ensureSelfInTargets: root snapshot failed (exit=$exitCode): ${out.trim()}")
-        return null to SelfTargetFailureDetail(SelfTargetFailureKind.RootUnavailable, "exit=$exitCode")
+        is CoreDiagnostics.Collected -> {
+            val result = diagnostics.results.firstOrNull() ?: CoreProbeResult.Unavailable
+            when {
+                result.truncated -> {
+                    SelfTargetFailureKind.IncompleteData to "core root snapshot probe output truncated"
+                }
+
+                result.ok -> {
+                    null
+                }
+
+                else -> {
+                    SelfTargetFailureKind.Unknown to
+                        listOf("core root snapshot probe exit=${result.exit}", result.text.take(512).trim())
+                            .filter { it.isNotBlank() }
+                            .joinToString(": ")
+                }
+            }
+        }
     }
-    return try {
-        parseRootShellSnapshot(out).also(::validateRootSnapshotSections) to null
-    } catch (e: RootSnapshotException) {
-        // Root worked, but a required section was missing (incomplete probe — e.g.
-        // a backend's control reply didn't come back). Distinct from no-root.
-        VpnHideLog.w(TAG, "ensureSelfInTargets: snapshot parse failed: ${e.message}")
-        null to SelfTargetFailureDetail(SelfTargetFailureKind.IncompleteData, e.message ?: "incomplete root snapshot")
+
+internal suspend fun loadStartupRootSections(
+    load: suspend () -> RootSnapshot = RootSnapshotCache::getOrLoad,
+): Pair<Map<String, String>?, Pair<SelfTargetFailureKind, String>?> =
+    try {
+        load().sections to null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
-        VpnHideLog.w(TAG, "ensureSelfInTargets: snapshot parse failed: ${e.message}")
-        null to SelfTargetFailureDetail(SelfTargetFailureKind.Unknown, e.message ?: "snapshot parse failed")
+        val rootFailure = (e as? ObservationReadException)?.cause as? RootSnapshotException ?: e as? RootSnapshotException
+        null to ((rootFailure?.kind ?: SelfTargetFailureKind.Unknown) to (e.message ?: "snapshot read failed"))
     }
-}
-
-private fun buildCanonicalSelfUpdate(
-    sections: Map<String, String>,
-    selfPkg: String,
-): CanonicalSelfUpdate {
-    val targets = parseTargetsSnapshot(RootSnapshot(sections))
-    val baseCanonical = targets.canonicalConfig ?: CanonicalConfig()
-    // Nothing configured yet + a pre-1.0 config still on disk: fold it in without
-    // asking, the way 1.0.0 did. There is no user choice to conflict with, and
-    // the alternative — a device that upgraded from 0.7.x showing an empty list —
-    // reads as "the update wiped my settings". A config that DOES carry roles is
-    // left alone here; the Dashboard offers merge/replace/skip instead.
-    val legacy =
-        parseLegacyConfigCandidate(sections, targets.uidToPkg)
-            ?.takeIf { !hasUserConfiguredApps(baseCanonical, selfPkg) }
-    val imported =
-        legacy?.let { applyLegacyImport(baseCanonical, it, LegacyImportMode.Merge, selfPkg) }
-            ?: baseCanonical
-    if (legacy != null) {
-        VpnHideLog.i(
-            TAG,
-            "ensureSelfInTargets: importing pre-1.0 config (${legacy.roles.size} packages, " +
-                "${legacy.unresolvedObserverUids} unresolved observer uids)",
-        )
-    }
-    val previousSelf = baseCanonical.apps[selfPkg]
-    val selfNeedsRestart =
-        previousSelf == null ||
-            !previousSelf.java ||
-            previousSelf.javaHooks != null ||
-            previousSelf.native != NativeRole.All
-    val updatedCanonical = canonicalConfigWithSelfTarget(imported, selfPkg)
-    return CanonicalSelfUpdate(
-        canonical = updatedCanonical,
-        selfNeedsRestart = selfNeedsRestart,
-        writeRequired = targets.canonicalConfig == null || updatedCanonical != baseCanonical || legacy != null,
-        legacyImported = legacy,
-    )
-}
-
-private suspend fun writeStartupCanonical(
-    selfPkg: String,
-    legacyImported: LegacyConfigCandidate?,
-): String? {
-    val result =
-        CanonicalConfigRepository.commit(
-            CanonicalMutation(
-                emptyList(),
-                bootstrap = true,
-                source = OperationSource.System,
-                transform = { fresh ->
-                    require(legacyImported == null || !hasUserConfiguredApps(fresh, selfPkg))
-                    val imported =
-                        if (legacyImported !=
-                            null
-                        ) {
-                            applyLegacyImport(fresh, legacyImported, LegacyImportMode.Merge, selfPkg)
-                        } else {
-                            fresh
-                        }
-                    canonicalConfigWithSelfTarget(imported, selfPkg)
-                },
-                // Same transaction as the config write: the legacy files are only
-                // retired once their contents are safely in the canonical JSON.
-                cleanup = true,
-                coupledCommands = if (legacyImported != null) listOf(buildLegacyConfigDeleteCommand()) else emptyList(),
-                activation = CanonicalActivation(native = true, ports = true),
-            ),
-        )
-    if (result.succeeded) return null
-    VpnHideLog.w(
-        TAG,
-        "ensureSelfInTargets: canonical write failed (exit=${result.exitCode}): ${result.output.trim()}",
-    )
-    return "canonical write exit=${result.exitCode}"
-}
 
 private fun selfTargetPreparationFailure(
     kind: SelfTargetFailureKind,

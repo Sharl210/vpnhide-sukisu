@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
  * [LocalSettingsState] and recomposes the tree.
  */
 interface SettingsInteractor {
+    suspend fun resetAppearance()
+
     fun setDynamicColor(value: Boolean)
 
     fun setAmoled(value: Boolean)
@@ -47,6 +49,8 @@ interface SettingsInteractor {
 
     fun setBackgroundUpdateChecksEnabled(value: Boolean)
 
+    fun setCoreInstallMethod(value: CoreInstallMethod)
+
     fun setAgentControlEnabled(value: Boolean)
 
     fun setSettingsHintSeen(value: Boolean)
@@ -69,6 +73,11 @@ class RepositorySettingsInteractor(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
 ) : SettingsInteractor {
+    override suspend fun resetAppearance() {
+        repository.resetAppearance()
+        setAppLanguage("")
+    }
+
     override fun setDynamicColor(value: Boolean) = launch { repository.setDynamicColor(value) }
 
     override fun setAmoled(value: Boolean) = launch { repository.setAmoled(value) }
@@ -92,6 +101,8 @@ class RepositorySettingsInteractor(
     override fun setFullProtectionRoleLabels(value: Boolean) = launch { repository.setFullProtectionRoleLabels(value) }
 
     override fun setBackgroundUpdateChecksEnabled(value: Boolean) = launch { repository.setBackgroundUpdateChecksEnabled(value) }
+
+    override fun setCoreInstallMethod(value: CoreInstallMethod) = launch { repository.setCoreInstallMethod(value) }
 
     override fun setAgentControlEnabled(value: Boolean) = launch { repository.setAgentControlEnabled(value) }
 

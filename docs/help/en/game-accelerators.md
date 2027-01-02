@@ -17,13 +17,12 @@ accelerator is active:
 Because accelerators route only the games you select, the app you are hiding from
 is off the tunnel anyway — hiding the VPN from it doesn't change its networking.
 
-## Why the self-test can't run
+## Can I run the self-test with an accelerator?
 
-Accelerators usually route a fixed game list, not arbitrary apps, so they often
-won't let you add VPN Hide to their tunnel. When that's the case, the Overview
-self-test can't run — it reports that VPN Hide isn't routed through the VPN. That
-is expected, not a failure: judge hiding by whether your target app works. If your
-accelerator has a global mode, it routes VPN Hide too and the self-test runs.
+Yes. Even if the accelerator allows only a fixed list of games, you can leave
+VPN Hide outside the tunnel. Open [Diagnostics](vpnhide://diagnostics) to see
+the latest self-test. It also works when the accelerator is off. A successful
+test does not tell you how a specific game routes its traffic.
 
 ## What this is not
 

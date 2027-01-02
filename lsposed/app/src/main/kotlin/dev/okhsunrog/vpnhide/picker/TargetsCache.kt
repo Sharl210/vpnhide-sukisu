@@ -1,71 +1,45 @@
 package dev.okhsunrog.vpnhide.picker
 
 import dev.okhsunrog.vpnhide.CanonicalConfig
+import dev.okhsunrog.vpnhide.CoreSessions
 import dev.okhsunrog.vpnhide.LogTags
 import dev.okhsunrog.vpnhide.NativeBackendId
 import dev.okhsunrog.vpnhide.NativeHookFamily
 import dev.okhsunrog.vpnhide.ObservationRequest
+import dev.okhsunrog.vpnhide.ObservationRuntime
 import dev.okhsunrog.vpnhide.ProjectedStateFlow
 import dev.okhsunrog.vpnhide.RootProjection
 import dev.okhsunrog.vpnhide.RootSnapshot
 import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.StateCache
-import dev.okhsunrog.vpnhide.activeNativeBackendId
-import dev.okhsunrog.vpnhide.detectNativeBackendStates
 import dev.okhsunrog.vpnhide.nativeHookFamilyFor
+import dev.okhsunrog.vpnhide.nativeStatusSnapshot
 import dev.okhsunrog.vpnhide.next
-import dev.okhsunrog.vpnhide.parseCanonicalConfig
 import dev.okhsunrog.vpnhide.parsePackageUidMap
-import dev.okhsunrog.vpnhide.suExec
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 
-/**
- * Per-screen protection state from root-owned files and package
- * manager lookups, cached once for the lifetime of the app session.
- *
- * Without this cache, every tab switch into Protection triggered 3-4
- * sequential `suExec` roundtrips per screen. Root shell roundtrips
- * are ~50-100ms each on most devices, so a single tab switch added
- * hundreds of milliseconds of "loading" time even after AppListCache
- * made the package list itself instant. Bundling every read into a
- * single batched shell invocation + caching the result means subsequent
- * tab switches render immediately from memory.
- *
- * Invalidated when:
- * - The user taps Save on Protection (canonical config has just been
- *   overwritten — need a fresh read next time).
- * - The user taps the top-bar Refresh button on Protection.
- */
+/** Accepted Core/root publication and complete UID accounting for picker drafts.
+ * UI package/icon scans do not replace Core's capacity inventory. */
 internal data class TargetsSnapshot(
-    val kmodModuleInstalled: Boolean,
-    val kpmModuleInstalled: Boolean,
-    val zygiskModuleInstalled: Boolean,
-    val portsModuleInstalled: Boolean,
     val uidToPkg: Map<Int, String>,
     val canonicalConfig: CanonicalConfig?,
     val apatchSuperkeySaved: Boolean = false,
-    val activeNativeBackendId: NativeBackendId? = null,
-    val builtinModuleInstalled: Boolean = false,
     /** Exact package → UID projection from the shared per-user package
      * inventory. The picker uses it to enforce native capacity before Save,
      * including profiles and shared UIDs. */
     val packageUids: Map<String, List<Int>> = emptyMap(),
+    val nativeInventoryComplete: Boolean = false,
+    val capacityBackends: List<uniffi.vpnhide_core_ffi.CoreNativeBackend> = emptyList(),
+    val nativeStatus: dev.okhsunrog.vpnhide.NativeStatusSnapshot? = null,
 ) {
-    /** True if any native backend is installed (kmod / built-in / KPM / Zygisk). The
-     * picker's "N" toggle is meaningful only when at least one is present. */
-    val anyNativeInstalled: Boolean
-        get() = kmodModuleInstalled || builtinModuleInstalled || kpmModuleInstalled || zygiskModuleInstalled
-
-    val displayNativeBackendId: NativeBackendId?
-        get() =
-            activeNativeBackendId
-                ?: when {
-                    kmodModuleInstalled -> NativeBackendId.Kmod
-                    builtinModuleInstalled -> NativeBackendId.Builtin
-                    kpmModuleInstalled -> NativeBackendId.Kpm
-                    zygiskModuleInstalled -> NativeBackendId.Zygisk
-                    else -> null
-                }
+    /** Draft capabilities come from the retained Core selection, never module directories. */
+    val nativeAvailable: Boolean get() = selectedNativeBackendId != null
+    val selectedNativeBackendId: NativeBackendId? get() = nativeStatus?.model?.selected?.backend
+    val activeNativeBackendId: NativeBackendId? get() = nativeStatus?.takeIf { it.current }?.model?.observed
+    val displayNativeBackendId: NativeBackendId? get() = nativeStatus?.model?.displayed?.backend
 
     val nativeHookFamily: NativeHookFamily
         get() = nativeHookFamilyFor(displayNativeBackendId)
@@ -102,7 +76,17 @@ internal object TargetsCache : StateCache<RootProjection<TargetsSnapshot>>(
     logTag = LogTags.TARGETS,
     source = RootSnapshotCache.dependency,
 ) {
-    val snapshot: StateFlow<TargetsSnapshot?> = ProjectedStateFlow(value) { it?.value }
+    val snapshot: StateFlow<TargetsSnapshot?> =
+        combine(value, CoreSessions.updates) { cached, core ->
+            cached?.value?.copy(
+                nativeStatus = core.nativeStatusSnapshot(),
+                capacityBackends =
+                    core.state
+                        ?.backendChoice
+                        ?.capacityBackends
+                        .orEmpty(),
+            )
+        }.stateIn(ObservationRuntime.scope, SharingStarted.Eagerly, null)
 
     // The snapshot is parsed entirely from the shared RootSnapshotCache, so
     // neither entry point needs a context.
@@ -123,8 +107,7 @@ internal object TargetsCache : StateCache<RootProjection<TargetsSnapshot>>(
 
 internal fun parseTargetsSnapshot(rootSnapshot: RootSnapshot): TargetsSnapshot {
     val sections = rootSnapshot.sections
-    val portsInstalled = sections["ports_prop"]?.isNotBlank() == true
-    val canonical = runCatching { parseCanonicalConfig(sections["canonical_config"].orEmpty()) }.getOrNull()
+    val canonical = (rootSnapshot.canonical as? dev.okhsunrog.vpnhide.RootCanonicalRead.Available)?.config
 
     // The inventory contains one block per Android user. Each resolved UID
     // becomes its own reverse-map entry so observer lookups from any profile
@@ -134,20 +117,19 @@ internal fun parseTargetsSnapshot(rootSnapshot: RootSnapshot): TargetsSnapshot {
     pkgToUids.forEach { (pkg, uids) ->
         uids.forEach { uidToPkg[it] = pkg }
     }
-    val activeNativeBackendId = detectNativeBackendStates(sections).activeId
-
     // Per-role sets are projections of the config (see TargetsSnapshot), not
     // fields — there is nothing to fill in here beyond the config itself.
     return TargetsSnapshot(
-        kmodModuleInstalled = sections["kmod_module_dir"]?.trim() == "1",
-        builtinModuleInstalled = sections["builtin_module_dir"]?.trim() == "1",
-        kpmModuleInstalled = sections["kpm_module_dir"]?.trim() == "1",
-        zygiskModuleInstalled = sections["zygisk_module_dir"]?.trim() == "1",
-        portsModuleInstalled = portsInstalled,
         uidToPkg = uidToPkg,
         canonicalConfig = canonical,
         apatchSuperkeySaved = sections["superkey_saved"]?.trim() == "1",
-        activeNativeBackendId = activeNativeBackendId,
+        nativeStatus = rootSnapshot.core.nativeStatusSnapshot(),
+        capacityBackends =
+            rootSnapshot.core.state
+                ?.backendChoice
+                ?.capacityBackends
+                .orEmpty(),
         packageUids = pkgToUids,
+        nativeInventoryComplete = parsePackageInventory(sections["pm_packages"].orEmpty(), sections["pm_users"].orEmpty()).complete,
     )
 }

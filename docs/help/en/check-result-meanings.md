@@ -1,42 +1,49 @@
-# What each result means
+# What each diagnostic result means
 
-Each check reports one outcome per detection vector. On the Diagnostics screen
-the labels are:
+Tap a check to see what the test process observed. **Open guide** goes to
+the article for that check. You can run the test with your VPN off and
+without changing split tunneling.
 
-- **OK** — this probe found the expected hidden/consistent app-side view. For
-  root-differential checks, root still sees the signal that the app cannot see.
-  The result applies to this probe, not to every possible detector.
-- **Leak** — the app can still see the VPN through that vector. Hiding didn't cover
-  it. Enable the role or backend that handles it (often **Native** where **Java**
-  alone isn't enough), Save, and restart the app.
-- **SELinux** — the app's read was blocked by the system's SELinux policy, not by a
-  VPN Hide hook. Effectively hidden on this device, but not something VPN Hide is
-  doing — so it can vary by ROM.
-- **Nothing to hide** — there's nothing to leak here: root sees nothing either.
-- **Not covered** — the active backend doesn't cover this vector. A kernel backend
-  covers more than Zygisk; switch backends if it matters.
-- **No data** — the check couldn't measure. Usually a gate: the VPN is off,
-  VPN Hide isn't routed through the VPN, or VPN Hide needs a restart. Fix the gate
-  and re-run.
+## How to read the result
 
-## Gates you might see instead of results
+- **Hidden** — the test process could not see this VPN signal. The check passed.
+- **Protected by Android** — the system restricted access. For example, Android
+  may prevent apps from binding a socket to a network interface. The test
+  confirmed that the restriction works. This counts as a pass. No action is needed.
+- **Detected** — the test process saw a VPN signal. Check Java and Core on the
+  Dashboard. If the signal remains visible after you address any setup issues,
+  [collect a report](collect-report.md).
+- **Checking…** — Core is still gathering data. You can leave this screen.
+- **Could not verify** — the available information was inconclusive. Android
+  may have timed out or denied a request without enough evidence to confirm
+  protection. Retry the test. Save a report if the problem persists.
 
-- **VPN is off** — turn the VPN on and re-check.
-- **Not routed through the VPN** — see
-  [What the self-test checks](what-the-check-proves.md).
-- **Restart VPN Hide** — you just added VPN Hide as a target; force-stop and reopen
-  it so its own hooks apply, then re-check. No reboot needed.
+## Why some checks do not count
 
-## Current state and earlier results
+Checks for optional features that are off are omitted from the list.
+For example, [VPN path hiding](experimental-protection.md) is off by default.
+Enabling it adds two folder checks. **Passed 20 of 20** means all checks in
+the current test plan passed.
 
-**Checking** means an observation or self-test is in progress. A failed or interrupted
-attempt is not a pass. The screen can retain earlier measurements and explain why
-the latest attempt did not finish; read that notice before interpreting the rows.
+**Skipped** means a component required for this check is missing or inactive.
+Read the reason under the check and review Java and Core on the Dashboard.
+The remaining checks cannot confirm that the missing component works.
 
-If routing could not be determined, it is **unknown**, not “VPN is off”. Check root
-access and retry. If a configuration change is applying, wait; if it failed or its
-outcome is unknown, resolve that first using [Saving and applying](saving-applying.md).
+**Not available here** means the test needs a different Android version.
+For example, the PendingIntent check requires Android 12 or later. No settings
+need to change.
 
-A single **No data** result can also mean a probe failed or returned incomplete
-information. Follow its detail; do not treat it as either a leak or a successful
-hide. Conversely, a confirmed leak does not disappear because another probe failed.
+A check may use several ways of reading the same information. With Zygisk,
+the result covers calls through the library. It excludes direct system calls.
+[Compare native backends](choosing-native.md).
+
+## Retained evidence
+
+You may see **Previous results** when Core disconnects or conditions change.
+Check the Core connection on the Dashboard and wait for an updated result.
+A detected signal remains in the report even if another check was interrupted.
+If Core is still removing temporary test data, wait before retrying.
+
+The test covers the test process. Check your selection in Hiding and restart
+the selected app after saving changes. See [What diagnostics checks](what-the-check-proves.md)
+and [Saving and applying](saving-applying.md).

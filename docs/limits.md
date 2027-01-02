@@ -15,7 +15,7 @@ The single most common mistake is treating these as one budget:
 
 | | control (`config`) | telemetry (`stats`, `status`) |
 |---|---|---|
-| direction | activator → backend | backend → app |
+| direction | core → backend | backend → core → app |
 | bounds | how many apps can be **protected** | how many apps **report counters in one read** |
 | overflow costs | apps left unprotected | numbers missing from a screen |
 
@@ -56,8 +56,8 @@ whole-payload rejection. See [protocol.md §4.3](protocol.md).
 
 **The cap counts UIDs, not apps.** `resolver.uids_for()` returns every UID a
 package has across profiles, so an app present in a work profile spends two
-slots. The picker allows 159 selected-app UIDs and reserves the final slot for
-VPN Hide's main-profile UID. A user selecting apps present in both the main and
+slots. The picker previews the same native policy as Core, including the actual
+VPN Hide main-profile UID (deduplicated if shared with another package). A user selecting apps present in both the main and
 work profiles therefore reaches the picker limit at around 79 apps.
 
 ## Telemetry — how many apps report counters
@@ -76,7 +76,7 @@ single-record sizes from the real formatter, for 5-digit uids:
 The two backends are not in the same position:
 
 - **KPM** — each ctl0 reply remains capped at 4096 B by the module and both
-  clients. The backend pages by ascending UID; the activator validates and
+  clients. The backend pages by ascending UID; core validates and
   aggregates every page before exposing one normal telemetry block to the app.
 - **kmod** — `/proc/vpnhide_ctl` is a real `seq_operations` stream with one UID
   per record. There is no whole-output buffer or formatter ceiling.
@@ -98,7 +98,7 @@ Ordered by cost. None of these are scheduled; this is the menu.
    keep KPM `.bss` at 19080 B, and config parsing uses serialized static scratch
    rather than growing the KPM stack. A typical one-mask, five-digit-UID wire is
    848 B and fits the KPM transport; maximum-width UIDs or many distinct masks
-   may hit the independent byte limit sooner. The activator validates the exact
+   may hit the independent byte limit sooner. Core validates the exact
    formatted size and rejects the whole KPM update rather than sending a
    truncated target set.
 2. **Past ~190 targets on the KPM**, the 1024-byte transport is the wall. The
@@ -111,7 +111,7 @@ Ordered by cost. None of these are scheduled; this is the menu.
    handful of entries, and every ceiling above stops binding. The wire already
    carries the mechanism (`default <hookmask>`); nothing emits it yet. Zygisk
    cannot honour the inverted meaning without injecting into every app process,
-   so its activator rejects a non-zero default. See issue #248 for the design
+   so core rejects a non-zero default for it. See issue #248 for the design
    discussion and the reasons it should be opt-in rather than default.
 
 ### Telemetry
@@ -132,45 +132,84 @@ that is telemetry-only and already degrades visibly.
 
 ## User-visible overflow reporting
 
-Target-set overflow is surfaced after Save: the activator emits a stable
-`vpnhide-warning native_target_cap` marker with the resolved UID totals, the app
-captures activator stderr, and the picker shows a localized long-duration
-warning instead of the normal success message. The canonical package selection
-is still saved in full; the warning describes the capped native runtime
-projection.
+Over-capacity is a **hard refusal**, never a truncation. Core counts the native
+target set in one place (`vpnhide_activator::native_target_set`): the distinct
+app UIDs of every native-selected package across all profiles and clones,
+platform UIDs below 10000 skipped, uninstalled packages contributing nothing,
+and VPN Hide itself one slot for its main-profile UID.
 
-## App mutation transport
+- **Picker.** The generated synchronous `previewNativePickerChange` uses the shared
+  `native-policy` Rust projector locally with the accepted complete Core UID
+  inventory and every current/staged backend supplied by Core. Kotlin contains no second 160/1 authority and
+  makes no per-checkbox RPC. UID and exact grouped-wire byte usage both count.
+  Selection increases beyond capacity are refused immediately; genuine protection
+  reductions remain possible even when regrouping increases wire bytes. A partial
+  icon/profile scan cannot replace Core accounting. Without complete inventory,
+  local Rust still permits proven reductions, while Core revalidates Save.
+  Save/Cancel and drafts remain the chosen UX.
+- **Save.** Before committing a Native edit, Core checks both the selected
+  backend and any staged preference. A set over `MAX_TARGET_UIDS` returns
+  `SubmitError::NativeCapacityExceeded(NativeCapacityReport{total, capacity,
+  packages[{package, uids}]})`. Nothing is persisted or delivered,
+  no operation is recorded and the revision does not move, so the previous config
+  stays in effect. UniFFI reports a typed `NativeCapacityExceeded` refusal and
+  capacity record. The app's config failure snackbar names the
+  packages to deselect, most UIDs first.
+- **Repair and boot delivery.** A persisted config can stop fitting later, for
+  example when new profile or clone copies of selected apps appear. Core writes
+  nothing to the backend, which keeps its previous policy. The current binding
+  reports `Failed(ApplyError::NativeCapacityExceeded)`. The delivery attempt
+  carries `NativeDeliveryDetail::Capacity(report)`. The Native card shows the
+  limit and packages contributing the most UIDs for a current failed setup.
+  Neither the boot decision nor the saved settings change.
+
+`crates/core-daemon/tests/native_capacity.rs` proves there is no partial write.
+After a refused Save the control node, the durable config and the revision are
+byte-for-byte unchanged and no operation is recorded. A Repair leaves the node
+untouched.
+
+## Core socket bounds
 
 These are configured allocation/input bounds, separate from the backend capacity
-measurements above. See [transport protocol and recovery](root-mutation-transport.md).
+measurements above. The core RPC caps frames and resulting canonical config size.
+Generated UniFFI types carry requests; there is no serialized-text request facade.
 
 | Resource | Enforced bound | Owner |
 |---|---|---|
-| UTF-8 command script | 2 MiB plus at most 64 B framing | `root_transport/input.rs`, Kotlin request adapter |
-| Canonical readback | 2 MiB | `root_transport/mod.rs` |
-| Latest receipt metadata | 4 KiB | `root_transport/state.rs` |
-| Retained helper stdout | 4 MiB | `RootProcessRunner` |
-| Outstanding process/pipe owners | 3 per retained runner | `RootProcessRunner` |
+| One RPC frame (either direction) | 1 MiB | `MAX_FRAME_BYTES`, `crates/core-rpc/src/lib.rs` |
+| Concurrent socket connections | 8 | `MAX_CONCURRENT_CONNECTIONS`, same file |
+| Resulting canonical config | 512 KiB in each of disk JSON and normalized RPC JSON | shared `core-rpc::canonical::MAX_CONFIG_BYTES`, daemon admission/startup, local import/SAF and APK intent preview |
+| Atomic field batch | 4096 edits; no nested batch/import/repair | `MAX_BATCH_EDITS`, core-rpc; daemon admission |
+| RPC handlers | 16 tracked requests / 32 driver futures per connection; 128 / 256 globally at 8 connections | core-daemon `server` |
+| Physical blocking RPC workers | 6 ordinary + 2 recovery + 2 recording status; permits held until physical return | core-daemon `server` |
+| Held state polls | 2 per connection; excess returns current state | core-daemon `server` |
+| Serialized writer queue | 16 tasks; RPC wait before start at most 2 s; Busy on overload/expiry | core-daemon `command_engine` |
+| Terminal operation retention | 64 receipts + one pinned debug-restore receipt + at most one in-flight; expired uncertainty retains at most five held phases and one pending Persist proof | core-daemon `journal`; monotonic expiry floor |
+| Diagnostic collections | 2 forensic + 1 reserved standalone RootSnapshot | core-daemon `server` semaphore |
+| Probes per collection | 32, identical probes deduplicated | core-daemon `diagnostics` |
+| Probe worker threads | 4 per collection | same file |
+| Retained command output | 64 MiB per collection; at most 32 MiB per probe | same file and activator `capture_command` |
+| Collection runtime | 200 s; queued probes receive only the remaining budget | same file; below the 210 s RPC deadline |
 
-The canonical JSON is embedded as a JSON string in the helper response, so escaping
-and the receipt consume part of the stdout budget. Existing persistence builders
-also base64-encode canonical data inside the script, reducing the usable canonical
-write size below the script's 2 MiB limit. Overflow reports unavailable/rejection;
-it never falls back to an empty config or silently truncates a mutation. These
-bounds do not raise or replace the 160-UID native target limit.
+Daemon admission checks the resulting canonical config before any phase, and
+the transport rejects oversized frames. Neither path falls back
+to an empty config or silently truncates an edit. These bounds do not raise or
+replace the 160-UID native target limit.
 
 ## App observation reads
 
-The batched root snapshot retains at most **16 MiB of stdout**. Overflow drains
-the remaining output but rejects the entire snapshot; it never publishes truncated
-sections. Stderr is drained without retention. The shell deadline is 10 seconds;
-the observation coordinator reports failure at 15 seconds if the worker has not
-returned. It holds the single root-read lane until the launcher process and its
-pipe readers finish. These bounds are separate from the mutation runner's 4 MiB
-reply and three retained owners.
+The batched root snapshot is core's `RootSnapshot` probe
+(`crates/core-daemon/src/diagnostics.rs`). Core keeps at most **32 MiB** of a
+probe's stdout (`OUTPUT_MAX`); a truncated snapshot is rejected whole rather than
+published with missing sections. Up to 64 KiB is returned inline; larger output
+goes to a file in the app's `vpnhide-core-export` directory, which the app reads
+back. Stderr is discarded. Each probe is killed at core's per-probe runtime cap
+(`PROBE_MAX_RUNTIME`).
 
-Other observation deadlines are 60 seconds, except Dashboard (120 seconds while
-its loader still awaits the diagnostic suite). A read waiter can follow
+RootSnapshotCache allows 225 seconds, covering the CoreRoot 220-second call
+envelope and the 210-second RPC deadline. Other caches allow 60 seconds of their
+own work (Dashboard: 120), plus the declared source budget when they depend on root
+observations. A read waiter can follow
 superseded generations for at most twice its cache deadline. This bounds waiting,
 not the lifetime of an uncooperative worker. See
 [observation coordinator](observation-coordinator.md) for quarantine and retry rules.
@@ -187,7 +226,7 @@ first, the probe resource is quarantined and every new request is rejected with
 `ResourceUnavailable` until the late helper actually returns. The coordinator
 retains raw evidence for at most the latest attempt and the latest complete
 measurement, plus the results of the eight most recent finished attempts for
-already-issued handles. See [app state transitions](notes/app-state-transitions.md) §7.
+already-issued handles. See [app state transitions](archive/2026-11-02-app-state-transitions.md) §7.
 
 ## Re-measuring
 
@@ -195,7 +234,7 @@ Nothing here should be trusted because it is written down. The representative
 control-side figure is guarded by a test — `crates/protocol` asserts that all
 `MAX_TARGET_UIDS` ordinary Android app UIDs, using one shared full mask, fit in
 `KPM_ARGS_LEN` with room for its trailing NUL. Maximum-width UIDs and arbitrary
-per-app masks can cost more bytes, so the activator also checks the formatted
+per-app masks can cost more bytes, so core also checks the formatted
 wire's actual length before KPM delivery.
 
 The telemetry table is not guarded, because its input is a usage profile rather
@@ -204,3 +243,11 @@ than a constant. To redo it, format `n` uids × `k` hooks with
 C, built with `gcc -I kmod`) and divide by the buffer under test. The KPM `.bss`
 figure comes from `llvm-size --format=sysv kmod/vpnhide.kpm` after
 `python3 kmod/kpm/build.py`.
+
+Publication responses are measured with the complete tarpc envelope. Oversized
+receipt history is omitted from the publication (receipts remain queryable by ID).
+If observation metadata still exceeds the frame, core returns an explicit unavailable
+snapshot instead of closing the shared channel or presenting stale observations as
+current. Config admission reserves half the frame for metadata. Diagnostics count
+JSON-encoded inline bytes, including escaping; excess output uses the fd-based
+export path or a marked truncated response when file export is unavailable.

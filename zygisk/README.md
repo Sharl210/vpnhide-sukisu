@@ -2,7 +2,7 @@
 
 Native-layer VPN interface hiding via inline libc hooks. Part of [vpnhide](../README.md).
 
-> **Just using the app?** See **[Install the Zygisk module](../docs/help/en/zygisk-install.md)** (or the in-app **Help & guide**), including why banking/payment apps may detect Zygisk. This README is for building and understanding the module.
+> **Using VPN Hide?** Install the matching APK and unified Core ZIP from [the main guide](../README.en.md#install). Both Zygisk ABI payloads are bundled in Core; no separate VPN Hide Zygisk ZIP is required.
 
 ## What it hooks
 
@@ -12,7 +12,7 @@ All hooks are inline on `libc.so` via ByteDance shadowhook:
 |------|---------------|--------------|
 | `ioctl` | `SIOCGIFFLAGS` | Returns `ENODEV` for VPN interfaces (pre-screens input name). |
 | `ioctl` | `SIOCGIFNAME` | Calls through; rewrites result to `ENODEV` if returned name is VPN. |
-| `ioctl` | `SIOCGIFCONF` | Calls through; compacts VPN entries out of the returned `ifreq` array. |
+| `ioctl` | `SIOCGIFCONF` | Counts visible IPv4 address records for a size query and fills the caller's buffer with the same visible list, up to its capacity. |
 | `getifaddrs` | `NetworkInterface.getNetworkInterfaces()`, Dart VM, direct C/C++ | Unlinks VPN entries from the returned linked list. |
 | `setsockopt` | `SO_BINDTODEVICE`, `SO_BINDTOIFINDEX` | Best-effort fallback: returns `ENODEV` before the syscall for VPN names/indices. |
 | `openat` | `/proc/net/{route,ipv6_route,if_inet6,tcp,tcp6}` | Returns a memfd with VPN entries stripped out. |
@@ -22,12 +22,18 @@ All hooks are inline on `libc.so` via ByteDance shadowhook:
 | `open*`, `stat`/`lstat`/`fstat`/`fstatat`, `access*`, `readlink*`, `readdir*` | `/sys/.../net/<iface>` and `/proc/sys/net/{ipv4,ipv6}/{conf,neigh}/<iface>` | Optional best-effort group: returns `ENOENT` for VPN paths and removes VPN entries from directory listings. |
 
 The filesystem group is controlled by the canonical
-`settings.optionalFeatures: ["filesystem_iface_paths"]` setting. The activator
+`settings.optionalFeatures: ["filesystem_iface_paths"]` setting. VPN Hide Core
 projects hook bit 27 only into selected Zygisk target masks, and a force-stop +
 restart is enough to apply a change. The group is installed atomically: if any
 required libc symbol cannot be hooked, its stubs are rolled back, bit 27 is
 omitted from the heartbeat's `installed_hooks`, and the ordinary network hooks
 continue working.
+
+Some bionic releases export a base name and its `64` variant at the same
+address. The filesystem group registers that implementation once when
+both names resolve to the same non-null address in the loaded libc and
+the first registration succeeded. Distinct entry points on other ABIs
+still need independent registration. A lookup failure cannot confirm an alias.
 
 ## Architecture
 
@@ -37,7 +43,7 @@ PLT hooks patch the caller library's procedure linkage table. At `post_app_speci
 
 ### Flow
 
-1. **`pre_app_specialize`** -- runs in the already-forked child, before the kernel drops it to the app's UID and SELinux context (still has zygote privileges at this point). Reads `args.nice_name`, checks against the module-dir `targets.txt` runtime wire generated from `/data/system/vpnhide_config.json` by the activator. Non-targeted apps get `DlCloseModuleLibrary` (zero cost after unload). See `src/lib.rs`'s top-level doc block for the full Zygisk lifecycle and why every Rust `static` is fresh per app launch.
+1. **`pre_app_specialize`** -- runs in the already-forked child, before the kernel drops it to the app's UID and SELinux context (still has zygote privileges at this point). Reads `args.nice_name`, checks against the module-dir `targets.txt` runtime wire generated from `/data/system/vpnhide_config.json` by VPN Hide Core. Non-targeted apps get `DlCloseModuleLibrary` (zero cost after unload). See `src/lib.rs`'s top-level doc block for the full Zygisk lifecycle and why every Rust `static` is fresh per app launch.
 2. **`post_app_specialize`** -- on targeted processes only: `shadowhook_init`, install the selected inline hooks (`ioctl`, `getifaddrs`, `setsockopt`, `openat`, `recvmsg`, `recv`, `recvfrom`, `__recvfrom_chk`, and the optional filesystem group), then scrub maps. `recv` is hooked separately because bionic's `recv()` is `b recvfrom` (tail-call) — patching `recvfrom`'s prologue would break `recv`.
 
 ### Thread-local guard
@@ -57,29 +63,31 @@ We carry a small fork at [okhsunrog/android-inline-hook](https://github.com/okhs
 
 ## Compatibility
 
-The module declares Zygisk API v2 but only calls v1-era functions (`pre_app_specialize`, `post_app_specialize`, `args.nice_name`, `set_option(DlCloseModuleLibrary)`). The inline hooks happen via shadowhook inside the process, not through the Zygisk API.
+The provider must deliver the app specialization callbacks and support the
+module directory API. In the [direct policy experiment](../docs/rfcs/0007-native-lifecycle.md#direct-zygisk-policy-experiment)
+Core verifies the installed libraries. It makes no assumptions about retained
+descriptors or memory copies. The library reads the current boot's policy
+locally during specialization without calling a companion or waiting for Core.
 
-| Setup | Works |
-|-------|-------|
-| Stock Magisk (API v5) + LSPosed | Yes |
-| Magisk + ZygiskNext + LSPosed | Yes |
-| Magisk + NeoZygisk + LSPosed | Yes |
-| KernelSU + ZygiskNext + LSPosed | Yes |
-| KernelSU-Next + NeoZygisk + LSPosed/Vector | Yes (tested baseline) |
-| APatch + any Zygisk implementation + LSPosed | Yes (untested in CI) |
+The APK and Zygisk payloads support ARM64 and ARMv7. A 64-bit-only Zygote uses
+the ARM64 payload. Test a real 32-bit app separately on mixed-ABI installations.
+The Java layer also needs [LSPosed or Vector](../lsposed).
 
-Hard requirements:
-
-- arm64 / `aarch64-linux-android` only -- `build.rs` hard-fails on other targets.
-- A Zygisk implementation that exposes API >= v1.
-- [LSPosed/Vector](../lsposed/) for the Java-side companion.
+In the 28 December 2026 Pixel 7 Pro test with Android 17, KernelSU Next 3.4.2
+and Vector 2.2, NeoZygisk 2.4 and Zygisk Next 1.5.3 (880) passed all 22 checks
+with interface paths enabled. ReZygisk 1.0.0 (515) did not deliver app
+callbacks on that Android build. An [upstream test build](https://github.com/PerformanC/ReZygisk/actions/runs/48936198513)
+with [updated Android 17 signatures](https://github.com/PerformanC/ReZygisk/commit/946708e0337166fb80b7a9523c6b8392e1fd78c5)
+passed the same checks. These observations do not establish a minimum version
+for other phones. Check the provider's Android support when Core cannot verify
+loading. Missing confirmation alone cannot identify the cause.
 
 ## Build
 
 Requirements:
 
-- Rust >= 1.85 (edition 2024)
-- `rustup target add aarch64-linux-android`
+- Rust 1.101.0 (edition 2024), pinned by the workspace `rust-toolchain.toml`
+- `rustup show` (installs the pinned toolchain and Android targets)
 - `cargo install cargo-ndk`
 - Android NDK (auto-detected under `~/Android/Sdk/ndk/`; any recent NDK that ships `libclang_rt.builtins-aarch64-android.a` works)
 - CMake >= 3.22, Ninja
@@ -88,8 +96,8 @@ Requirements:
 Build and package:
 
 ```bash
-./build.py
-# Output: target/vpnhide-zygisk.zip (~180 KB)
+uv run build.py
+# Output: target/vpnhide-zygisk.zip
 ```
 
 `build.rs` invokes the NDK's CMake toolchain on the shadowhook submodule, pulls in `libclang_rt.builtins-aarch64-android.a` for `__clear_cache`, and statically links everything into `libvpnhide_zygisk.so`.
@@ -114,22 +122,25 @@ cargo ndk -t arm64-v8a build --release \
   --no-default-features --features log-debug
 ```
 
-## Install
+## Delivery inside Core
 
-1. `adb push target/vpnhide-zygisk.zip /sdcard/Download/`
-2. KernelSU/Magisk manager -> Modules -> Install from storage -> pick the zip.
-3. Reboot.
-4. Pick target apps in the VPN Hide app (the [lsposed](../lsposed/) APK); the shell equivalent is in the collapsible **For developers / advanced usage** section at the end of this file.
-5. Force-stop target apps: `adb shell am force-stop <pkg>`
-6. Verify: `adb logcat | grep vpnhide-zygisk`
+Install the unified Core package and provide a compatible Zygisk loader when
+needed. Core verifies the installation and active owner, selects this backend
+and publishes its current-boot authorization before the self-test. Bundled loader
+libraries alone are not authorization to install hooks. Existing target processes
+retain their consumed generation until they restart.
+
+`target/vpnhide-zygisk.zip` is an internal assembly input. Do not install it as a
+second backend module alongside Core. Device/ABI acceptance remains separate from
+successful compilation; see the [implementation ledger](../ROADMAP.md).
 
 ## Filter logic
 
-VPN interface prefixes: `tun`, `ppp`, `tap`, `wg`, `ipsec`, `xfrm`, `utun`, `l2tp`, `gre`, `tailscale`, `zt`, `he-ipv6`, plus anything containing the substring `vpn`, plus `if<N>` renamed/anonymous netdevs. Matches the list in the [LSPosed companion](../lsposed/).
+VPN interface prefixes: `tun`, `ppp`, `tap`, `wg`, `ipsec`, `xfrm`, `utun`, `l2tp`, `gre`, `tailscale`, `zt`, `he-ipv6`, plus anything containing the substring `vpn`, plus `if<N>` renamed/anonymous netdevs. Matches the list in the [LSPosed companion](../lsposed).
 
 ## Known limitations
 
-- **Direct `svc #0` syscalls bypass the hook.** Apps issuing raw syscalls skip libc entirely, including the best-effort `setsockopt` protection. Use a kernel-level backend, [vpnhide-kmod](../kmod/) or [KPM](../kmod/kpm/), for these apps.
+- **Direct `svc #0` syscalls bypass the hook.** Apps issuing raw syscalls skip libc entirely, including the best-effort `setsockopt` protection. Use a kernel-level backend, [vpnhide-kmod](../kmod) or [KPM](../kmod/kpm), for these apps.
 - **Filesystem hiding is best-effort.** The optional group handles canonical
   and relative libc paths, but raw `openat`/`getdents64` syscalls, unhooked libc
   aliases, bind mounts, and paths reached through unrelated symlink aliases can
@@ -155,18 +166,27 @@ VPN interface prefixes: `tun`, `ppp`, `tap`, `wg`, `ipsec`, `xfrm`, `utun`, `l2t
 <details>
 <summary><strong>For developers / advanced usage</strong></summary>
 
-You do not need this to use the module — the VPN Hide app writes the canonical
-config and runs the activator for you. Shell equivalent for development and
-debugging:
+You do not need this to use the module — the VPN Hide app saves the config
+through VPN Hide Core, which publishes the selected authenticated policy. After a Save, force-stop the target so it
+re-forks with the new config:
 
 ```sh
-# Edit /data/system/vpnhide_config.json, then regenerate the module-dir runtime
-# wire and force-stop the target so it re-forks with the new config:
-adb shell su -c '/data/adb/modules/vpnhide_zygisk/activator'
 adb shell am force-stop <pkg>
 ```
 
 </details>
+
+## Core delivery (2.0)
+
+The Core ZIP carries the libraries in `payloads/zygisk/`. Only an explicit
+choice of Zygisk publishes the top-level `zygisk/` directory for discovery.
+Core owns policy publication and revocation. The self-test checks a new
+process. It cannot prove that an already-running game read the new settings.
+Revocation does not unload hooks already resident in those processes, so safe
+transitions account for possible exposure and may require reboot.
+
+Old module-dir readers are isolated recovery/compatibility adapters, not the
+normal installation model. See the [Core architecture](../docs/core-architecture.md).
 
 ## License
 

@@ -3,6 +3,7 @@ package dev.okhsunrog.vpnhide.debug
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
+import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.DashboardCache
 import dev.okhsunrog.vpnhide.DashboardState
 import dev.okhsunrog.vpnhide.LogTags
@@ -12,29 +13,28 @@ import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.VpnHideLog
 import dev.okhsunrog.vpnhide.collectDebugShellSnapshot
 import dev.okhsunrog.vpnhide.collectHookCounterSnapshot
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticGate
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticSnapshot
+import dev.okhsunrog.vpnhide.core.CoreDiagnostics
+import dev.okhsunrog.vpnhide.core.CoreRoot
+import dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticSnapshot
 import dev.okhsunrog.vpnhide.diagnostics.DiagnosticsCache
 import dev.okhsunrog.vpnhide.diagnostics.buildHookDiagnosticsText
-import dev.okhsunrog.vpnhide.diagnostics.diagnosticSummary
-import dev.okhsunrog.vpnhide.diagnostics.verdict
+import dev.okhsunrog.vpnhide.diagnostics.toDiagnosticInfo
 import dev.okhsunrog.vpnhide.loadDashboardState
 import dev.okhsunrog.vpnhide.next
 import dev.okhsunrog.vpnhide.readLsposedConfig
 import dev.okhsunrog.vpnhide.statistics.buildStatisticsState
-import dev.okhsunrog.vpnhide.suExec
 import dev.okhsunrog.vpnhide.toAgentStatisticsState
 import dev.okhsunrog.vpnhide.ui.components.container
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
+import uniffi.vpnhide_core_ffi.CoreDiagnosticProbe as CoreProbe
 
 private const val TAG = LogTags.TEST
 
@@ -43,20 +43,17 @@ internal data class DiagnosticFileEntry(
     val file: File,
 )
 
-/** Capture identity: unique per export, so a capture's request can never join an earlier suite. */
-private val nextDebugCaptureId = AtomicLong(1L)
-
 // ==========================================================================
 //  Debug export — one canonical JSON
 // ==========================================================================
 
 /**
  * The single debug-export entry point behind the Diagnostics "Collect" modal. The
- * [options] (forensics / app-list) drive the JSON content — the SAME type the agent
- * bridge getState takes — and [attachKernelImage] decides the container: a plain
- * `.json`, or a `.zip` bundling the boot/kernel images next to that same state.json.
+ * app inventory requires explicit consent for this export. The ZIP carries
+ * lightweight Java evidence; [attachKernelImage] and [attachJavaFiles] control
+ * the two optional binary attachments.
  *
- * The outcome is explicit: a bundle whose self-test could not measure is still
+ * The outcome is explicit: a bundle with incomplete retained Core evidence is still
  * [DebugExportOutcome.Written], carrying the reason. [DebugExportOutcome.Failed]
  * means collection or packaging itself threw and no file exists.
  */
@@ -65,34 +62,53 @@ internal suspend fun exportDebug(
     selfNeedsRestart: Boolean,
     options: StateContentOptions,
     attachKernelImage: Boolean,
+    attachJavaFiles: Boolean = false,
+    exportPlan: String = "Explicit caller selection.",
 ): DebugExportOutcome =
-    withContext(Dispatchers.IO) {
-        try {
-            val state = buildDebugState(context, selfNeedsRestart, options)
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val file =
-                if (attachKernelImage) {
-                    // Packaging tens of MB of partition images can fail on its own (a
-                    // full /data); it reports that as a missing file, not an exception.
-                    writeKernelBundleZip(context, timestamp, state.toJson())
-                        ?: return@withContext DebugExportOutcome.Failed("kernel image packaging produced no archive")
-                } else {
-                    // Bundle the single state.json in a .zip too: forums/messengers (4pda,
-                    // the main report channel) whitelist .zip but reject a bare .json, and
-                    // the JSON compresses ~10x. Every export kind is now a .zip carrying
-                    // state.json, so the caller has one format to handle.
-                    File(context.cacheDir, "vpnhide_debug_$timestamp.zip").also {
-                        writeDiagnosticZip(it, mapOf("state.json" to state.toJson()))
+    CanonicalConfigRepository.processScope
+        .async(Dispatchers.IO) {
+            try {
+                val state = buildDebugState(context, selfNeedsRestart, options)
+                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                val attachmentErrors = mutableListOf<String>()
+                val file =
+                    collectJavaArtifacts(context, attachJavaFiles).use { collected ->
+                        if (collected.entries.isEmpty()) attachmentErrors += collected.status
+                        val java = collected.copy(status = "$exportPlan\n$options\n${collected.status}")
+                        if (attachKernelImage) {
+                            // Packaging tens of MB of partition images can fail on its own (a
+                            // full /data); it reports that as a missing file, not an exception.
+                            writeKernelBundleZip(context, timestamp, state.toJson(), java)
+                                ?: File(context.cacheDir, "vpnhide_debug_$timestamp.zip").also {
+                                    attachmentErrors += "Kernel packaging failed; baseline preserved."
+                                    writeDebugArchive(
+                                        it,
+                                        mapOf(
+                                            "state.json" to state.toJson(),
+                                            "kernel/collection.txt" to "Kernel packaging failed; baseline preserved.",
+                                        ),
+                                        emptyList(),
+                                        java,
+                                    )
+                                }
+                        } else {
+                            // Bundle the single state.json in a .zip too: forums/messengers (4pda,
+                            // the main report channel) whitelist .zip but reject a bare .json, and
+                            // the JSON compresses ~10x. Every export kind is now a .zip carrying
+                            // state.json, so the caller has one format to handle.
+                            File(context.cacheDir, "vpnhide_debug_$timestamp.zip").also {
+                                writeDebugArchive(it, mapOf("state.json" to state.toJson()), emptyList(), java)
+                            }
+                        }
                     }
-                }
-            DebugExportOutcome.Written(file, state.errors)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Exception) {
-            VpnHideLog.e(TAG, "Debug export failed", e)
-            DebugExportOutcome.Failed(e.message ?: e.javaClass.simpleName)
-        }
-    }
+                DebugExportOutcome.Written(file, state.errors + attachmentErrors, archiveSummary(file))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                VpnHideLog.e(TAG, "Debug export failed", e)
+                DebugExportOutcome.Failed(e.message ?: e.javaClass.simpleName)
+            }
+        }.await()
 
 @Suppress("LongMethod")
 private suspend fun buildDebugState(
@@ -100,35 +116,23 @@ private suspend fun buildDebugState(
     selfNeedsRestart: Boolean,
     options: StateContentOptions,
 ): VpnHideState {
-    // Forensics forces debug logging + a fresh dmesg window while the capture runs;
-    // a lean (no-forensics) export skips all of that and just serializes the state.
+    // Keep the existing scoped capture lease and restoration. Export verbosity
+    // does not change the persistent user logging preference.
     val beforeCapture = beforeDebugCapture()
     val loggingSession = if (options.forensics) beginDebugCaptureLogging() else null
     var restoreAttempted = false
     val errors = mutableListOf<String>()
     return try {
         val counterBaseline = if (options.forensics) collectHookCounterSnapshot() else null
-        // Clear dmesg so we only capture output from the hooks the checks fire.
-        if (options.forensics) suExec("dmesg -c > /dev/null 2>&1")
-        // The suite belongs to the run coordinator, not to the export: this is a fresh
-        // capture-identified run that cannot join one whose probes started before the
-        // logging and counter baseline above. Its terminal attempt is recorded either
-        // way — a blocked, interrupted or failed run is evidence, not a dead export.
-        val selfTest =
-            debugSelfTestFrom(
-                DiagnosticsCache.captureRun(context, selfNeedsRestart, nextDebugCaptureId.getAndIncrement()),
-            )
-        errors += selfTest.errors
-
+        // Retained Core evidence: no post-baseline measurement or fresh suite is claimed.
         // Authoritative module/liveness state — the SAME snapshot the dashboard
         // derives from. This is what fixes the old export path silently reading
         // "inactive" from a shell that never emitted proc_exists/ports_chain.
         val refreshedRoot =
-            runCatching { RootSnapshotCache.refresh() }
-                .getOrElse {
-                    errors += "root snapshot failed: ${it.message}"
-                    null
-                }
+            dev.okhsunrog.vpnhide.diagnostics.readAutonomousRoot(
+                read = { RootSnapshotCache.refresh() },
+                onFailure = { errors += "root snapshot failed: ${it.message}" },
+            )
 
         val diagnosticSnapshot = DiagnosticsCache.awaitSnapshot(refreshedRoot)
         val rootSnapshot = diagnosticSnapshot.rootSnapshot ?: RootSnapshot(emptyMap())
@@ -143,18 +147,17 @@ private suspend fun buildDebugState(
             } else {
                 null
             }
-        // The post-Binder network model as this uid sees it. Taken after the suite
-        // so its callback window does not overlap the suite's own callback probe;
-        // the VPN is expected hidden only when the run itself was ROUTED.
+        // Independent raw forensic observation of this existing app process.
+        // It cannot promote the retained Core run or claim fresh hiding proof.
         val networkView =
             if (options.forensics) {
-                runCatching { captureSelfNetworkView(context, selfTest.gate == DiagnosticGate.ROUTED) }
+                runCatching { captureSelfNetworkView(context, expectHidden = false) }
                     .onFailure { errors += "network view: ${it.message}" }
                     .getOrNull()
             } else {
                 null
             }
-        val dmesg = if (options.forensics) suExec("dmesg 2>/dev/null").second else ""
+        val dmesg = if (options.forensics) captureDmesg() else ""
         val logcat = if (options.forensics) captureDebugLogcat().ifEmpty { "(no logcat entries)" } else ""
         val session = loggingSession?.let { it.withRestore(restoreDebugCaptureLogging(it)) }
         restoreAttempted = true
@@ -166,13 +169,7 @@ private suspend fun buildDebugState(
             selfNeedsRestart = selfNeedsRestart,
             rootSnapshot = rootSnapshot,
             shellSnapshot = shellSnapshot,
-            // The gate is the run's own outcome now, never a second independent probe:
-            // only a completed run is ROUTED, and an unmeasurable one says why in errors.
-            gate = selfTest.gate,
-            checkResults = selfTest.checkResults,
-            selfTestRunId = selfTest.runId,
-            // The projection after the capture's own run settled: what the screens show now.
-            diagnostics = diagnosticSummary(diagnosticSnapshot),
+            autonomousSnapshot = diagnosticSnapshot,
             dashboard = dashboard,
             beforeCapture = beforeCapture,
             dmesg = dmesg,
@@ -205,11 +202,11 @@ private suspend fun captureDashboard(
     context: Context,
     selfNeedsRestart: Boolean,
     root: RootSnapshot,
-    snapshot: DiagnosticSnapshot,
+    snapshot: AutonomousDiagnosticSnapshot,
     errors: MutableList<String>,
 ): DashboardState? =
     try {
-        loadDashboardState(context, selfNeedsRestart, root, snapshot.presentation)
+        if (snapshot.rootJoined) loadDashboardState(context, selfNeedsRestart, root, snapshot) else null
     } catch (c: CancellationException) {
         throw c
     } catch (e: Exception) {
@@ -224,7 +221,8 @@ private fun beforeDebugCapture(): BeforeCaptureInfo? =
         val operation = display.diagnostics.sources.config
         BeforeCaptureInfo(
             observedAt = isoNow(),
-            diagnostics = diagnosticSummary(display.diagnostics),
+            diagnostics = null,
+            autonomousDiagnostics = display.diagnostics.toDiagnosticInfo(),
             protection = dashboard?.protection,
             messages = dashboard?.messages.orEmpty(),
             pendingOperationIds = operation.operations.sorted(),
@@ -256,91 +254,31 @@ internal fun captureSelfNetworkView(
 /** ISO-8601 timestamp for [VpnHideState.generatedAt] (the serializer has no clock). */
 internal fun isoNow(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date())
 
-/**
- * Pack a ZIP: named text entries + raw file entries. The one packaging primitive for
- * every debug export — the plain debug export (just `state.json`), the kernel-image
- * export (+ binary partition images), and the full-logcat recorder (+ a multi-MB raw
- * log). Every bundle is a `.zip` carrying the canonical `state.json`; the heavy
- * variants add their payload alongside it.
- */
-internal fun writeDiagnosticZip(
-    zipFile: File,
-    textEntries: Map<String, String>,
-    fileEntries: List<DiagnosticFileEntry> = emptyList(),
-) {
-    ZipOutputStream(zipFile.outputStream()).use { zos ->
-        for ((name, content) in textEntries) {
-            zos.putNextEntry(ZipEntry(name))
-            zos.write(content.toByteArray())
-            zos.closeEntry()
-        }
-        for ((name, file) in fileEntries) {
-            zos.putNextEntry(ZipEntry(name))
-            file.inputStream().use { it.copyTo(zos) }
-            zos.closeEntry()
-        }
-    }
+/** The app's and its native components' log tags (core's fixed `LogcatAppTags` set). */
+private fun captureDebugLogcat(): String {
+    val result = CoreRoot.collectOneBlocking(CoreProbe.LogcatAppTags)
+    return if (result.ok) result.text else "(logcat failed: core exit=${result.exit})\n${result.text}"
 }
 
-private fun captureDebugLogcat(): String {
-    val tags =
-        listOf(
-            "VPNHideTest:*",
-            "VpnHide:*",
-            "VpnHide-Dashboard:*",
-            "VpnHide-Startup:*",
-            "VpnHide-LSPosed:*",
-            "VpnHide-Diag:*",
-            "VpnHide-Logcat:*",
-            "VpnHide-Update:*",
-            "VpnHideAgentBridge:*",
-            "vpnhide:*",
-            "vpnhide_ports:*",
-            "vpnhide-zygisk:*",
-            "shadowhook_tag:*",
-        ).joinToString(" ")
-    val (exit, output) = suExec("logcat -d -b all -v threadtime -s $tags 2>/dev/null")
-    return if (exit == 0) output else "(logcat failed: exit=$exit)\n$output"
-}
+/** This boot's dmesg ring as core reads it; empty when core is unavailable. */
+internal fun captureDmesg(): String = CoreRoot.collectOneBlocking(CoreProbe.Dmesg).text
+
+/** Clear the kernel ring (`dmesg -c` in core, behind its explicit `clear_dmesg` flag). */
+internal fun clearDmesg(): Boolean =
+    (CoreRoot.collectBlocking(emptyList(), clearDmesg = true) as? CoreDiagnostics.Collected)?.dmesgCleared == true
 
 internal fun captureBootLsposedLogcat(): String {
-    val (exit, output) = suExec(buildBootLsposedLogcatCommand(), timeoutSec = 15)
+    val result = CoreRoot.collectOneBlocking(CoreProbe.LogcatLsposedBoot)
     return buildString {
-        appendLine("commandExit=$exit")
+        appendLine("commandExit=${result.exit}")
         appendLine("source=logcat -d -b all -v threadtime")
         appendLine("scope=best_effort_current_ring_buffer")
         appendLine("note=Contains boot-time LSPosed/Vector context only if the logcat ring buffer has not rotated yet.")
-        appendLine("patterns=${BOOT_LSPOSED_LOGCAT_PATTERNS.joinToString(",")}")
+        appendLine("patterns=core LogcatLsposedBoot probe (LSPosed/Vector/Xposed tags and this package)")
         appendLine()
-        appendLine(output.ifBlank { "(no LSPosed/Vector boot logcat entries in current buffers)" }.trimEnd())
+        appendLine(result.text.ifBlank { "(no LSPosed/Vector boot logcat entries in current buffers)" }.trimEnd())
     }.trimEnd()
 }
-
-internal fun buildBootLsposedLogcatCommand(): String {
-    val pattern = BOOT_LSPOSED_LOGCAT_PATTERNS.joinToString("|")
-    return """
-        logcat -d -b all -v threadtime 2>/dev/null |
-          grep -Ei '$pattern' |
-          tail -2000 || true
-        """.trimIndent()
-}
-
-private val BOOT_LSPOSED_LOGCAT_PATTERNS =
-    listOf(
-        LogTags.LSPOSED,
-        "LSPosed-Bridge",
-        "VectorNative",
-        "VectorBridge",
-        "LSPosedService",
-        "LSPlt",
-        "LSPHooker",
-        "LSPosedBridge",
-        "Xposed",
-        "org[.]lsposed",
-        "lspd",
-        "modules_config",
-        "dev[.]okhsunrog[.]vpnhide",
-    )
 
 internal fun appVersionText(context: Context): String =
     try {

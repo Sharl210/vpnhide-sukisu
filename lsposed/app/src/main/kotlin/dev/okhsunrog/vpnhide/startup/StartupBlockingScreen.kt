@@ -3,6 +3,8 @@ package dev.okhsunrog.vpnhide.startup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +29,7 @@ internal fun StartupBlockingScreen(
     body: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    secondaryAction: (@Composable () -> Unit)? = null,
 ) {
     Scaffold(
         containerColor = AppColors.screenBackground,
@@ -46,6 +49,7 @@ internal fun StartupBlockingScreen(
                 Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
                     .padding(32.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -55,6 +59,7 @@ internal fun StartupBlockingScreen(
                 body = body,
                 actionLabel = actionLabel,
                 onAction = onAction,
+                secondaryAction = secondaryAction,
             )
         }
     }

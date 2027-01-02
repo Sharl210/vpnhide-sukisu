@@ -1,11 +1,7 @@
 package dev.okhsunrog.vpnhide
 
 import dev.okhsunrog.vpnhide.picker.BackstopPackage
-import dev.okhsunrog.vpnhide.picker.PM_USERS_STATUS_PREFIX
-import dev.okhsunrog.vpnhide.picker.PM_USER_BEGIN_PREFIX
-import dev.okhsunrog.vpnhide.picker.PM_USER_END_PREFIX
 import dev.okhsunrog.vpnhide.picker.PackageInventoryEntry
-import dev.okhsunrog.vpnhide.picker.buildPerUserPackageInventoryShell
 import dev.okhsunrog.vpnhide.picker.mergeUser0Backstop
 import dev.okhsunrog.vpnhide.picker.parsePackageInventory
 import dev.okhsunrog.vpnhide.picker.requireNonEmptyPackageInventory
@@ -13,6 +9,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+// Independent producer fixtures, deliberately not generated from the codec constants.
+private const val PM_USERS_STATUS_PREFIX = "__VPNHIDE_PM_USERS_STATUS__:"
+private const val PM_USER_BEGIN_PREFIX = "__VPNHIDE_PM_USER_BEGIN__:"
+private const val PM_USER_END_PREFIX = "__VPNHIDE_PM_USER_END__:"
 
 class PackageInventoryDataTest {
     @Test
@@ -141,45 +142,20 @@ class PackageInventoryDataTest {
     }
 
     @Test
-    fun `shell scanner queries every listed user without user all`() {
-        val shell =
-            """
-            pm() {
-              if [ "${'$'}1 ${'$'}2 ${'$'}3" = "list users -v" ]; then
-                echo '0: id=0, name=Owner, type=full.SYSTEM, flags=FULL'
-                echo '1: id=10, name=Work, type=profile.MANAGED, flags=PROFILE'
-                return 0
-              fi
-              if [ "${'$'}1 ${'$'}2" = "list users" ]; then
-                echo 'Users:'
-                echo '  UserInfo{0:Owner:c13} running'
-                echo '  UserInfo{10:Work:1030} running'
-                return 0
-              fi
-              if [ "${'$'}6" = "0" ]; then
-                echo 'package:/data/app/example/base.apk=com.example uid:10123'
-                return 0
-              fi
-              echo 'package:/data/app/work/base.apk=com.work uid:1010456'
-            }
-            ${
-                buildPerUserPackageInventoryShell(
-                    sectionBeginPrefix = "__VPNHIDE_ROOT_SECTION_BEGIN__:",
-                    sectionEndPrefix = "__VPNHIDE_ROOT_SECTION_END__:",
-                    stderrToStdout = false,
-                )
-            }
-            """.trimIndent()
-        val process = ProcessBuilder("sh", "-c", shell).start()
-        val stdout = process.inputStream.bufferedReader().readText()
-        val stderr = process.errorStream.bufferedReader().readText()
+    fun `unframed comma separated UIDs stay in their actual Android profiles`() {
+        val inventory = parsePackageInventory("package:com.example uid:10123,1010123,10123", "")
+        assertEquals(mapOf(0 to listOf(10123), 10 to listOf(1010123)), inventory.packages.getValue("com.example").uidsByUser)
+        assertFalse(inventory.complete)
+        assertTrue(inventory.partial)
+    }
 
-        assertEquals("shell stderr: $stderr", 0, process.waitFor())
-        val sections = parseRootShellSnapshot(stdout, recordMetric = { _, _ -> })
-        val inventory = requireNonEmptyPackageInventory(sections)
-        assertTrue(inventory.complete)
-        assertEquals(listOf(10), inventory.packages.getValue("com.work").userIds)
-        assertFalse(shell.contains("--user all"))
+    @Test
+    fun `shared UID codec retains spaced APK paths and never wraps oversized or negative UIDs`() {
+        val raw = "package:/data/app/a b/base.apk=com.example uid:10123, -1,2147483648,2147483647,4294967295"
+        val inventory = parsePackageInventory(raw, "")
+        assertEquals("/data/app/a b/base.apk", inventory.packages.getValue("com.example").apkPath)
+        assertEquals(listOf(10123, Int.MAX_VALUE), parsePackageUidMap(raw)["com.example"])
+        assertEquals(listOf(10123, Int.MAX_VALUE), inventory.packages.getValue("com.example").uids)
     }
 
     @Test

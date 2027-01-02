@@ -2,7 +2,6 @@ package dev.okhsunrog.vpnhide
 
 import android.content.Context
 import android.util.Log
-import dev.okhsunrog.vpnhide.diagnostics.token
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -42,7 +41,9 @@ internal object AgentControlBridge {
                     if (server == null) {
                         server = startServer(context.applicationContext)
                     }
+                    agentUiSession.setEnabled(server != null)
                 } else {
+                    agentUiSession.setEnabled(false)
                     server?.stop()
                     server = null
                     File(context.filesDir, AGENT_BRIDGE_TOKEN_FILE).delete()
@@ -108,8 +109,8 @@ private class BridgeServer(
 
     fun stop() {
         running = false
-        runCatching { socket.close() }
-        runCatching { activeClient?.close() }
+        val _ = runCatching { socket.close() }
+        val _ = runCatching { activeClient?.close() }
         if (::worker.isInitialized) worker.interrupt()
     }
 

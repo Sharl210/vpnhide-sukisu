@@ -3,15 +3,13 @@ package dev.okhsunrog.vpnhide
 import dev.okhsunrog.vpnhide.debug.AppInfo
 import dev.okhsunrog.vpnhide.debug.DeviceInfo
 import dev.okhsunrog.vpnhide.debug.RootShellDiag
+import dev.okhsunrog.vpnhide.debug.StateContentOptions
 import dev.okhsunrog.vpnhide.debug.VpnHideState
-import dev.okhsunrog.vpnhide.debug.redactSections
+import dev.okhsunrog.vpnhide.debug.exportSections
+import dev.okhsunrog.vpnhide.debug.readPageSizeBytes
 import dev.okhsunrog.vpnhide.debug.toJson
-import dev.okhsunrog.vpnhide.diagnostics.CheckOutcome
-import dev.okhsunrog.vpnhide.diagnostics.CheckResults
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticGate
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticReport
-import dev.okhsunrog.vpnhide.diagnostics.LayerStatus
-import dev.okhsunrog.vpnhide.diagnostics.buildDiagnosticReport
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,26 +29,18 @@ class VpnHideStateTest {
     private fun sampleState(kmod: ModuleState): VpnHideState {
         val backends =
             NativeBackendStates(kmod = kmod, kpm = ModuleState.NotInstalled, zygisk = ModuleState.NotInstalled)
-        val report =
-            buildDiagnosticReport(
-                gate = DiagnosticGate.ROUTED,
-                results = CheckResults(native = emptyList()),
-                backend = displayNativeBackend(backends),
-                lsposedActive = true,
-                complete = true,
-            )
         return VpnHideState(
             generatedAt = "2026-08-19T13:00:00+0300",
             captureKind = "debug",
             app = AppInfo("dev.okhsunrog.vpnhide", "1.2.4 (10204)"),
-            device = DeviceInfo("Google", "Pixel 8 Pro", "17", 36, listOf("arm64-v8a")),
+            device = DeviceInfo("Google", "Pixel 8 Pro", "17", 36, listOf("arm64-v8a"), pageSizeBytes = null),
             selfNeedsRestart = false,
-            gate = report.gate,
-            nativeVerdict = report.nativeVerdict,
-            javaVerdict = report.javaVerdict,
-            report = report,
+            gate = null,
+            nativeVerdict = null,
+            javaVerdict = null,
+            report = null,
             backends = backends,
-            activeBackend = displayNativeBackend(backends),
+            activeBackend = DisplayNativeBackend(null, ModuleState.NotInstalled),
             ports = installed(active = true),
             kmodLoadStatus = null,
             rootShell =
@@ -66,6 +56,17 @@ class VpnHideStateTest {
             debugCapture = null,
             errors = emptyList(),
         )
+    }
+
+    @Test
+    fun `page size is measured in bytes and unknown readings stay unknown`() {
+        for (bytes in listOf(4096L, 16384L)) {
+            assertEquals(bytes, readPageSizeBytes { bytes })
+        }
+        assertNull(readPageSizeBytes { -1L })
+        assertNull(readPageSizeBytes { 0L })
+        assertNull(readPageSizeBytes { error("sysconf unavailable") })
+        assertTrue(sampleState(ModuleState.NotInstalled).toJson().contains("\"pageSizeBytes\": null"))
     }
 
     @Test
@@ -88,7 +89,14 @@ class VpnHideStateTest {
                 "pm_users" to "UserInfo{0:Alice:c13} running",
                 "kmod_state" to "vpnhide 1 status",
             )
-        val redacted = redactSections(raw)
+        val options = StateContentOptions(forensics = true)
+        val shell = mapOf("proc_exists" to "0", "pm_users" to "profile", "pm_packages" to "app")
+        val redacted = options.exportSections(raw, shell)
+        assertEquals("1", redacted["proc_exists"])
+        assertEquals(raw, options.copy(appList = true).exportSections(raw, shell))
+        assertTrue(StateContentOptions(appList = true).exportSections(raw).isEmpty())
+        assertTrue(StateContentOptions().exportSections(raw).isEmpty())
+        assertEquals(mapOf("proc_exists" to "0"), options.exportSections(emptyMap(), shell))
         assertTrue("keeps non-identifying sections", redacted.containsKey("proc_exists"))
         assertTrue("keeps kmod_state", redacted.containsKey("kmod_state"))
         assertTrue("drops the installed-app list", !redacted.containsKey("pm_packages"))

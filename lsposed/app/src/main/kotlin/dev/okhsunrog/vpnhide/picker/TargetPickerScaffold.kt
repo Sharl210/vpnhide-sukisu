@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.okhsunrog.vpnhide.CanonicalActivation
 import dev.okhsunrog.vpnhide.CanonicalConfig
 import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.HelpAccordion
@@ -140,9 +139,9 @@ internal fun <T : TargetEntry> TargetPickerScreen(
     helpPrefKey: String,
     helpTitle: String,
     help: @Composable (TargetsSnapshot) -> Unit,
-    merge: (apps: List<AppSummary>, targets: TargetsSnapshot, selfPkg: String) -> MergeResult<T>,
+    merge: (apps: AppListSnapshot, targets: TargetsSnapshot, selfPkg: String) -> MergeResult<T>,
     countText: (entries: List<T>, resources: Resources) -> String,
-    buildConfig: (entries: List<T>, snapshot: TargetsSnapshot, selfPkg: String, partial: Boolean) -> CanonicalConfig,
+    buildConfig: (entries: List<T>, snapshot: TargetsSnapshot, selfPkg: String, scan: AutoHideScan) -> CanonicalConfig,
     preserveGroup: (T, T) -> T = { next, _ -> next },
     selectionChangeError:
         (current: List<T>, candidate: List<T>, targets: TargetsSnapshot, selfPkg: String, resources: Resources) -> String? =
@@ -156,18 +155,20 @@ internal fun <T : TargetEntry> TargetPickerScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
 
-    val cachedApps by AppListCache.apps.collectAsStateWithLifecycle()
+    val appSnapshot by AppListCache.value.collectAsStateWithLifecycle()
+    val cachedApps = appSnapshot?.apps
+    val scan = appSnapshot?.autoHide ?: AutoHideScan.Unavailable
     val appListError by AppListCache.error.collectAsStateWithLifecycle()
-    val userNames by AppListCache.userNames.collectAsStateWithLifecycle()
-    val scanWarning by AppListCache.scanWarning.collectAsStateWithLifecycle()
+    val userNames = appSnapshot?.userNames.orEmpty()
+    val scanWarning = appSnapshot?.warning
     val cachedTargets by TargetsCache.snapshot.collectAsStateWithLifecycle()
     val repository by CanonicalConfigRepository.state.collectAsStateWithLifecycle()
     val editor = rememberCanonicalEditor(helpPrefKey)
     val targets = cachedTargets?.copy(canonicalConfig = editor.state.current ?: repository.confirmed ?: cachedTargets?.canonicalConfig)
     val saving = editor.saving
     val merged =
-        remember(cachedApps, targets) {
-            val apps = cachedApps
+        remember(appSnapshot, targets) {
+            val apps = appSnapshot
             if (apps != null && targets != null) merge(apps, targets, context.packageName) else null
         }
     val resaveNeeded = merged?.resaveNeeded == true
@@ -279,8 +280,8 @@ internal fun <T : TargetEntry> TargetPickerScreen(
                 // Compare the displayed rows before/after this interaction. A confirmed
                 // change can arrive before the row merge effect; it is not a UI edit.
                 editor.change(
-                    buildConfig(allApps, snapshot, context.packageName, scanWarning != null),
-                    buildConfig(candidate, snapshot, context.packageName, scanWarning != null),
+                    buildConfig(allApps, snapshot, context.packageName, scan),
+                    buildConfig(candidate, snapshot, context.packageName, scan),
                 )
                 allApps = candidate
             }
@@ -374,27 +375,26 @@ internal fun <T : TargetEntry> TargetPickerScreen(
                 // A save error's snackbar rises above this bar, not over Save / Discard.
                 modifier = Modifier.reportConfigSnackbarInset { snackbarInsets.actionBar = it },
             ) {
+                // Counted the way core counts (see nativeTargetCapacityUsage): a selection
+                // core would refuse never reaches Save; the bar says why instead.
+                val saveError = selectionSaveError(allApps, targets, context.packageName, resources)
                 TargetActionBar(
                     count = countText(allApps, resources),
                     canDiscard = editor.state.dirty && !saving,
-                    canSave = dirty && !saving,
+                    canSave = dirty && !saving && saveError == null,
                     saving = saving,
                     onDiscard = editor::discard,
+                    supportingText = saveError,
                     onSave = save@{
                         if (!checkWrite()) return@save
-                        val error =
-                            targets.let { currentTargets ->
-                                selectionSaveError(allApps, currentTargets, context.packageName, resources)
-                            }
+                        val error = selectionSaveError(allApps, targets, context.packageName, resources)
                         if (error != null) {
                             snackDuration = SnackbarDuration.Long
                             snackMessage = error
                         } else {
                             val selfPkg = context.packageName
-                            val signals = cachedApps.orEmpty().map(AppSummary::toAutoHideSignal)
-                            val partial = scanWarning != null
-                            editor.save(CanonicalActivation(ports = true)) { fresh ->
-                                applyAutoHiddenPackages(fresh, selfPkg, signals, partial)
+                            editor.save { fresh ->
+                                applyAutoHiddenPackages(fresh, selfPkg, scan)
                             }
                         }
                     },
@@ -404,27 +404,12 @@ internal fun <T : TargetEntry> TargetPickerScreen(
     }
 
     LaunchedEffect(editor.result) {
-        val result = editor.result ?: return@LaunchedEffect
-        val warning = parseNativeTargetCapacityWarning(result.output)
-        snackDuration = SnackbarDuration.Long
-        snackMessage =
-            when {
-                warning != null -> {
-                    resources.getString(
-                        R.string.save_native_target_capacity,
-                        warning.capacity,
-                        warning.total,
-                        warning.dropped,
-                    )
-                }
-
-                // A plain success needs no snackbar: the switches settle, the
-                // Save button disables and the bar hides the discard action. A
-                // snackbar only covered the navigation bar for a few seconds.
-                else -> {
-                    null
-                }
-            }
+        editor.result ?: return@LaunchedEffect
+        // A plain success needs no snackbar: the switches settle, the Save button
+        // disables and the bar hides the discard action. A refusal (including core's
+        // native capacity refusal, which lists what to deselect) is reported by the
+        // shared config failure snackbar.
+        snackMessage = null
     }
 }
 

@@ -2,13 +2,12 @@ package dev.okhsunrog.vpnhide
 
 import dev.okhsunrog.vpnhide.picker.AppAutoHideSignal
 import dev.okhsunrog.vpnhide.picker.AppRoleSelection
+import dev.okhsunrog.vpnhide.picker.AutoHideScan
 import dev.okhsunrog.vpnhide.picker.TargetsSnapshot
 import dev.okhsunrog.vpnhide.picker.applyAutoHiddenPackages
-import dev.okhsunrog.vpnhide.picker.autoHiddenPackagesNeedReconcile
 import dev.okhsunrog.vpnhide.picker.buildCanonicalConfigForAppPickerSave
 import dev.okhsunrog.vpnhide.picker.looksLikeVpnAppName
 import dev.okhsunrog.vpnhide.picker.manualHiddenPackages
-import dev.okhsunrog.vpnhide.picker.resolveHiddenPackages
 import dev.okhsunrog.vpnhide.picker.resolveNativeHookSelection
 import dev.okhsunrog.vpnhide.picker.updateManualHiddenPackages
 import org.junit.Assert.assertEquals
@@ -17,42 +16,12 @@ import org.junit.Test
 class AppPickerDataTest {
     private val self = "dev.okhsunrog.vpnhide"
 
-    @Test
-    fun `preserves existing hidden and always includes self`() {
-        assertEquals(
-            listOf("com.a", "com.b", self).sorted(),
-            resolveHiddenPackages(existing = setOf("com.b", "com.a"), selfPkg = self),
-        )
-    }
-
-    @Test
-    fun `empty existing still hides self`() {
-        assertEquals(listOf(self), resolveHiddenPackages(emptySet(), self))
-    }
-
-    @Test
-    fun `observer can stay hidden`() {
-        assertEquals(
-            listOf("com.keep", "com.x", self).sorted(),
-            resolveHiddenPackages(existing = setOf("com.x", "com.keep"), selfPkg = self),
-        )
-    }
-
-    @Test
-    fun `self stays hidden`() {
-        assertEquals(
-            listOf(self),
-            resolveHiddenPackages(existing = setOf(self), selfPkg = self),
-        )
-    }
-
-    @Test
-    fun `result is deduplicated and sorted`() {
-        assertEquals(
-            listOf("com.a", "com.z", self).sorted(),
-            resolveHiddenPackages(existing = setOf("com.z", "com.a", self), selfPkg = self),
-        )
-    }
+    private fun autoHiddenPackagesNeedReconcile(
+        config: CanonicalConfig,
+        selfPkg: String,
+        signals: List<AppAutoHideSignal>,
+    ) = applyAutoHiddenPackages(config, selfPkg, AutoHideScan(signals, partial = false)).settings.autoHiddenPackages !=
+        config.settings.autoHiddenPackages
 
     @Test
     fun `save preserves selected apps missing from current picker list`() {
@@ -479,7 +448,7 @@ class AppPickerDataTest {
                 selfPkg = self,
                 visiblePackages = setOf("com.visible.old", "com.visible.new", "com.keep.role"),
                 selectedManualHiddenPackages = setOf("com.visible.new"),
-                signals = emptyList(),
+                scan = AutoHideScan(emptyList(), partial = false),
             )
 
         assertEquals(false, updated.apps.containsKey("com.visible.old"))
@@ -505,7 +474,7 @@ class AppPickerDataTest {
                 selfPkg = self,
                 visiblePackages = setOf("com.auto.hidden"),
                 selectedManualHiddenPackages = emptySet(),
-                signals = emptyList(),
+                scan = AutoHideScan(emptyList(), partial = false),
             )
 
         assertEquals(false, updated.apps.containsKey("com.auto.hidden"))
@@ -525,7 +494,7 @@ class AppPickerDataTest {
                 selfPkg = self,
                 visiblePackages = setOf("com.auto.hidden"),
                 selectedManualHiddenPackages = emptySet(),
-                signals = listOf(AppAutoHideSignal(packageName = "com.auto.hidden", declaresVpnService = true)),
+                scan = AutoHideScan(listOf(AppAutoHideSignal(packageName = "com.auto.hidden", declaresVpnService = true)), partial = false),
             )
 
         assertEquals(true, updated.apps.getValue("com.auto.hidden").hidden)
@@ -585,7 +554,7 @@ class AppPickerDataTest {
             )
         val signals = listOf(AppAutoHideSignal(packageName = "com.happproxy", declaresVpnService = true))
 
-        val result = applyAutoHiddenPackages(config, self, signals)
+        val result = applyAutoHiddenPackages(config, self, AutoHideScan(signals, partial = false))
 
         assertEquals(false, result.debugSwitch)
         assertEquals(true, result.debug)
@@ -675,11 +644,8 @@ class AppPickerDataTest {
         settings: CanonicalSettings = CanonicalSettings(),
     ): TargetsSnapshot =
         TargetsSnapshot(
-            kmodModuleInstalled = true,
-            kpmModuleInstalled = false,
-            zygiskModuleInstalled = false,
-            portsModuleInstalled = true,
             uidToPkg = emptyMap(),
             canonicalConfig = CanonicalConfig(apps = apps.toMap(), settings = settings),
+            nativeStatus = sampleNativeStatus(),
         )
 }

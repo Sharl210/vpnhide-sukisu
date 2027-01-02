@@ -1,77 +1,25 @@
-//! vpnhide-zygisk — a Zygisk (NeoZygisk) module that hides an active
-//! Android VPN from selected apps by hooking the libc network-introspection
-//! syscalls that the apps use to detect `tun0`/`wg0`/etc.
+//! Per-process native policy for the Zygisk backend.
 //!
-//! ## Zygisk module lifecycle (where things actually run)
+//! The [Zygisk API](https://github.com/topjohnwu/Magisk/blob/06531f6d06a73b4770762964e41201b9f157923b/native/jni/zygisk/api.hpp)
+//! runs these callbacks in the forked child. A provider can cache a copy of
+//! the library across launches. Process-local Rust state starts fresh in
+//! each child, so the policy can change independently of those bytes.
 //!
-//! This is the part that's easy to get wrong on the first read, so it's
-//! spelled out here. Sources verified against:
+//! 1. Core publishes the two ABI libraries in its installed `zygisk/`
+//!    directory for an explicit Zygisk choice. Changing backend takes effect
+//!    on reboot. A kernel backend keeps the libraries in passive payloads.
+//! 2. When a provider loads this module, `on_load` initializes logging.
+//!    During `pre_app_specialize` the child still has access to the module
+//!    directory. It reads the boot-specific policy through `get_module_dir`
+//!    and selects the hook mask for the future UID. Only an explicitly
+//!    recognized legacy module reads `targets.txt`. See `policy_file`.
+//! 3. Unselected children request unload. Selected children install hooks
+//!    in `post_app_specialize`, under the app's identity. VPN Hide's main
+//!    process and its diagnostic worker have separate private status files.
+//!    No companion or Core RPC participates in this startup path.
 //!
-//!   * Magisk upstream `api.hpp` (v2):
-//!     <https://github.com/topjohnwu/Magisk/blob/06531f6d06a73b4770762964e41201b9f157923b/native/jni/zygisk/api.hpp>
-//!     — explicitly: _"modules will only be loaded after zygote has forked
-//!     the child process. THIS MEANS ALL OF YOUR CODE RUNS IN THE
-//!     APP/SYSTEM SERVER PROCESS, NOT THE ZYGOTE DAEMON!"_
-//!   * `zygisk-api-rs` trait docs (`api/mod.rs:26-27`): _"This method gets
-//!     called as soon as the Zygisk module gets loaded into the target
-//!     process"_.
-//!   * NeoZygisk loader `module.cpp::run_modules_pre()`: `DlopenMem(...)`
-//!     then `m.onLoad(env)` — both inside the `fork_pre`-child branch.
-//!
-//! Concrete sequence, per app launch:
-//!
-//! 1. Zygote receives a request to spawn an app.
-//! 2. Zygote calls `fork()`. Two processes now exist; the parent (zygote)
-//!    returns to its event loop. Everything below runs in the **child**.
-//! 3. NeoZygisk's loader `dlopen`s our `arm64-v8a.so` from a memfd in the
-//!    child. This is when our static initialisers run and our
-//!    `module_entry` symbol gets resolved.
-//! 4. **`on_load`** — first callback we get. Runs in the freshly-forked,
-//!    not-yet-specialised child. We have root privileges here (zygote
-//!    privileges, not yet dropped). The Zygisk API gives us a fd to
-//!    `/data/adb/modules/<id>` via `get_module_dir()` — usable now,
-//!    closed by SELinux later.
-//! 5. **`pre_app_specialize`** — last call before the kernel transitions
-//!    the process to the app's UID and SELinux context. `args.uid` holds the
-//!    UID this fork will become; we match it against the config's target UIDs
-//!    to decide whether to install hooks. For non-targets we set
-//!    `DlCloseModuleLibrary`.
-//! 6. The kernel/zygote applies app specialisation: setuid to the app's
-//!    UID, switch SELinux context, install seccomp filter, drop caps.
-//! 7. **`post_app_specialize`** — runs as the app, before the app's
-//!    `main()` / `ContentProvider.onCreate()`. Native libs from the APK
-//!    haven't loaded yet either; that's why we install inline hooks
-//!    on `libc.so` itself instead of PLT-hooking each caller.
-//! 8. NeoZygisk `dlclose`s our `.so` from this child if we set
-//!    `DlCloseModuleLibrary` in step 5; otherwise the .so stays mapped
-//!    until the app exits.
-//!
-//! ## Implications for state (the easy-to-miss part)
-//!
-//! Because the `.so` is `dlopen`ed afresh in every child, **every Rust
-//! `static` is reset to its initial state on every app launch**. Concretely:
-//!
-//!   * `static CACHED_CONFIG: OnceLock<…>` re-initialises in every
-//!     forked child. `targets.txt` (a `vpnhide 2 config` snapshot) is read on
-//!     every app launch — so a force-stop + restart of a target app picks up
-//!     edits to the file immediately. There is no zygote-side cache to
-//!     invalidate; live-reload is automatic by virtue of the lifecycle.
-//!   * Saved-original libc pointers (`REAL_IOCTL` etc.) are also fresh
-//!     per child, which is fine because we only ever set them inside
-//!     `install_hooks()` from `post_app_specialize`.
-//!   * No cross-app state can ever leak through Rust statics. Anything
-//!     persistent must live on disk.
-//!
-//! Mental shortcut: think of the `.so` as if it were freshly compiled
-//! and loaded into a brand-new process every time an app launches —
-//! because that's literally what happens.
-//!
-//! ## Module metadata
-//!
-//! The KernelSU module install script places this shared library at
-//! `/data/adb/modules/vpnhide_zygisk/zygisk/arm64-v8a.so`. NeoZygisk
-//! injects it into every forked app process; the `pre_app_specialize`
-//! filter ensures we only actually do work for targeted apps.
+//! Restarting a target app picks up a saved policy. Existing processes keep
+//! their previous hooks. The self-test measures a fresh diagnostic process.
 
 mod filesystem;
 mod filter;
@@ -86,7 +34,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::process;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -94,10 +42,13 @@ use android_logger::Config;
 use log::{LevelFilter, debug, error, info};
 use vpnhide_protocol as protocol;
 use vpnhide_protocol::hook_ids::{Hook, ZYGISK_HOOK_MASK};
+use vpnhide_protocol::zygisk_heartbeat::{
+    HookReport, WORKER_FILE, WORKER_PROCESS, process_start_ticks,
+};
 use zygisk_api::api::ZygiskApi;
-use zygisk_api::api::v2::{AppSpecializeArgs, V2, ZygiskOption};
+use zygisk_api::api::v2::{AppSpecializeArgs, ServerSpecializeArgs, V2, ZygiskOption};
 use zygisk_api::jni::{JNIEnv, objects::JString};
-use zygisk_api::{ZygiskModule, register_companion, register_module};
+use zygisk_api::{ZygiskModule, register_module};
 
 use crate::filesystem::{
     hooked_access, hooked_faccessat, hooked_fstat, hooked_fstat64, hooked_fstatat,
@@ -119,16 +70,29 @@ use crate::hooks::{
     set_real_setsockopt_ptr,
 };
 
+mod policy_file;
+
 const LOG_TAG: &str = "vpnhide-zygisk";
 const APP_PACKAGE: &str = "dev.okhsunrog.vpnhide";
 const APP_STATUS_FILE: &str = "/data/user/0/dev.okhsunrog.vpnhide/files/vpnhide_zygisk_active";
-/// Config-snapshot filename within the module directory. Carries a
-/// `vpnhide 2 config` payload (docs/protocol.md): the target UIDs this module
-/// hides for, plus the folded `debug` flag — the same wire format every
-/// backend speaks. Package→UID resolution is the producer's job (the app on
-/// Save, the activator's boot-service phase at boot). Read once per app launch via the module
-/// dir-fd.
-const TARGETS_FILENAME: &str = "targets.txt";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Reporter {
+    None,
+    Main,
+    Worker,
+}
+
+impl Reporter {
+    fn for_process(name: Option<&str>) -> Self {
+        match name {
+            Some(APP_PACKAGE) => Self::Main,
+            Some(WORKER_PROCESS) => Self::Worker,
+            _ => Self::None,
+        }
+    }
+}
 
 /// Initialize `android_logger` exactly once. Cheap to call from every
 /// forked process — subsequent calls are no-ops. The compile-time log
@@ -147,13 +111,8 @@ fn init_logger() {
     });
 }
 
-/// Narrow the global `log` filter to the user's debug-logging choice. The flag
-/// is now folded into the config snapshot (`debug` line, §4.3) rather than a
-/// separate file — `on_load` reads it from the same `targets.txt` it reads the
-/// target UIDs from. Errors stay on even when disabled: the handful of
-/// `error!` calls (hook-install failures, status-file write failures) fire at
-/// most once per process and are the only signal we have if things go wrong.
-/// Same principle as HookLog.e on the Kotlin side.
+/// Apply the debug flag from the same snapshot as the UID policy.
+/// Hook installation and status write errors remain visible.
 fn set_log_level(enabled: bool) {
     let level = if enabled {
         LevelFilter::Trace
@@ -172,32 +131,22 @@ pub struct VpnHide {
     /// `postAppSpecialize`. Accessed single-threaded (Zygisk calls pre/post
     /// sequentially on the zygote main thread).
     target_hookmask: AtomicU32,
-    /// True only when the currently specializing app is the VPN Hide app
-    /// itself, so we can write a heartbeat the dashboard can trust.
-    report_status: AtomicBool,
+    /// Reporter selected before specialization. Other apps perform no status I/O.
+    report_status: AtomicU8,
 }
 
-/// The parsed control config this module acts on, cached once per process via
-/// Zygisk's module dir fd.
-///
-/// **Lifetime is per app launch, not per zygote boot.** The `.so` is
-/// `dlopen`ed fresh in every forked child, so this `OnceLock` starts empty and
-/// gets initialised by `on_load` on every app launch. That means edits to
-/// `targets.txt` are picked up on the next force-stop + restart — no zygote
-/// restart, no reboot needed. See the lifecycle block at the top of this file.
-///
-/// `targets` carries one Zygisk-owned hook mask per target UID (protocol §4.3 —
-/// UID is the key on every channel, including Zygisk); `debug` is the folded
-/// debug flag.
+/// One snapshot per process. Each target has a UID and Zygisk-owned hook
+/// mask. The local status file can identify the policy generation it read.
 #[derive(Default)]
 struct ZygiskConfig {
     targets: Vec<protocol::Target>,
     debug: bool,
+    authorization_generation: Option<u64>,
 }
 
 static CACHED_CONFIG: OnceLock<ZygiskConfig> = OnceLock::new();
 
-/// Read + parse the `vpnhide 2 config` snapshot from targets.txt via the module
+/// Read the current-boot bundled authorization or explicit legacy policy via the module
 /// directory fd Zygisk provides. This fd is opened by Zygisk with root
 /// privileges, bypassing the SELinux restrictions that block direct file
 /// access on Magisk. A missing/unreadable/invalid file fails closed: no
@@ -206,30 +155,13 @@ fn load_config_from_dir_fd(dir_fd: RawFd) -> ZygiskConfig {
     let empty = ZygiskConfig {
         targets: Vec::new(),
         debug: false,
+        authorization_generation: None,
     };
-    let fd = unsafe {
-        libc::openat(
-            dir_fd,
-            c"targets.txt".as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        log::warn!(
-            "can't open {TARGETS_FILENAME} via module dir fd: {}",
-            io::Error::last_os_error()
-        );
-        return empty;
-    }
-    let mut file = unsafe { fs::File::from_raw_fd(fd) };
-    let mut content = Vec::new();
-    if let Err(e) = file.read_to_end(&mut content) {
-        log::warn!("can't read {TARGETS_FILENAME}: {e}");
-        return empty;
-    }
-    match protocol::parse_config(&content) {
-        Some(cfg) => ZygiskConfig {
-            targets: cfg
+    match policy_file::read_snapshot(dir_fd) {
+        Some(snapshot) => ZygiskConfig {
+            authorization_generation: snapshot.authorization.as_ref().map(|a| a.generation),
+            targets: snapshot
+                .config
                 .targets
                 .iter()
                 .filter_map(|t| {
@@ -240,12 +172,12 @@ fn load_config_from_dir_fd(dir_fd: RawFd) -> ZygiskConfig {
                     })
                 })
                 .collect(),
-            debug: cfg.debug.unwrap_or(false),
+            debug: snapshot.config.debug.unwrap_or(false),
         },
         None => {
             // Rejected whole — bad/missing header, or not the exact control
             // version this build implements (§3 version fuse). Fail closed.
-            log::warn!("{TARGETS_FILENAME}: not a valid config snapshot; ignoring");
+            log::warn!("policy missing, incompatible or unauthorized; ignoring");
             empty
         }
     }
@@ -254,12 +186,20 @@ fn load_config_from_dir_fd(dir_fd: RawFd) -> ZygiskConfig {
 impl ZygiskModule for VpnHide {
     type Api = V2;
 
-    fn on_load(&self, api: ZygiskApi<'_, V2>, _env: JNIEnv<'_>) {
+    fn on_load(&self, _api: ZygiskApi<'_, V2>, _env: JNIEnv<'_>) {
         init_logger();
         // Loading the config happens before we know the user's logging choice.
         // Start from the stealth-safe level so missing/invalid config cannot
         // emit warnings merely because this process loaded the module.
         set_log_level(false);
+    }
+
+    fn pre_app_specialize<'a>(
+        &self,
+        mut api: ZygiskApi<'a, V2>,
+        env: JNIEnv<'a>,
+        args: &'a mut AppSpecializeArgs<'_>,
+    ) {
         // Zygisksu returns a raw fd to /data/adb/modules/<id> that we own.
         // Wrap it in OwnedFd so the drop at the end of this function closes
         // it before this app's code starts running. We are already in the
@@ -291,41 +231,31 @@ impl ZygiskModule for VpnHide {
         // anything below logs. Default Off ⇒ silence on a fresh/empty install.
         set_log_level(cfg.debug);
         debug!(
-            "on_load: {} zygisk targets cached, debug={}",
+            "pre_app_specialize: {} zygisk targets cached, debug={}",
             cfg.targets.len(),
             cfg.debug
         );
-        // dir_fd drops here → closed before any app fork.
-    }
-
-    fn pre_app_specialize<'a>(
-        &self,
-        mut api: ZygiskApi<'a, V2>,
-        env: JNIEnv<'a>,
-        args: &'a mut AppSpecializeArgs<'_>,
-    ) {
         // UID is the targeting key (protocol §4.3). args.uid already holds the
         // UID this child will become, and one UID covers every process of a
         // multi-process app — so no package/sub-process name matching needed.
         let Ok(uid) = u32::try_from(*args.uid) else {
-            self.target_hookmask.store(0, Ordering::Relaxed);
-            self.report_status.store(false, Ordering::Relaxed);
-            mark_cleanup(&mut api);
+            self.retire_specialization(|| mark_cleanup(&mut api));
             return;
         };
-        // nice_name is still read, but only to recognise the VPN Hide app
-        // itself for the status heartbeat — an identity check, not targeting.
-        let package = read_jstring(&env, args.nice_name);
+        // The snapshot is the entire startup contract. No child waits for
+        // Core or for a provider-specific report about the loaded library.
+        drop(dir_fd);
         let hookmask = target_hookmask(uid);
         if hookmask != 0 {
+            let package = read_jstring(&env, args.nice_name);
             info!("pre_app_specialize: targeting uid {uid} hooks=0x{hookmask:x}");
             self.target_hookmask.store(hookmask, Ordering::Relaxed);
-            self.report_status
-                .store(package.as_deref() == Some(APP_PACKAGE), Ordering::Relaxed);
+            self.report_status.store(
+                Reporter::for_process(package.as_deref()) as u8,
+                Ordering::Relaxed,
+            );
         } else {
-            self.target_hookmask.store(0, Ordering::Relaxed);
-            self.report_status.store(false, Ordering::Relaxed);
-            mark_cleanup(&mut api);
+            self.retire_specialization(|| mark_cleanup(&mut api));
         }
     }
 
@@ -339,29 +269,61 @@ impl ZygiskModule for VpnHide {
         if hookmask == 0 {
             return;
         }
+        let reporter = self.report_status.load(Ordering::Relaxed);
         match install_hooks(hookmask) {
             Ok(report) => {
                 info!(
                     "selected libc hooks installed (requested=0x{:x} installed=0x{:x})",
                     report.requested_mask, report.installed_mask,
                 );
-                if self.report_status.load(Ordering::Relaxed) {
-                    write_status_file(&report);
+                if reporter == Reporter::Worker as u8 {
+                    write_status_file(WORKER_FILE, &report);
+                } else if reporter == Reporter::Main as u8 {
+                    write_status_file(APP_STATUS_FILE, &report);
                 }
                 // Erase shadowhook's fingerprints from /proc/self/maps
                 // before any anti-tamper SDK gets a chance to scan
                 // them via raw syscalls.
                 scrub_shadowhook_maps();
             }
-            Err(err) => error!("install_hooks failed: {err}"),
+            Err(err) => {
+                error!("install_hooks failed: {err}");
+                if reporter == Reporter::Worker as u8 {
+                    write_status_file(
+                        WORKER_FILE,
+                        &HookInstallReport {
+                            requested_mask: hookmask,
+                            installed_mask: 0,
+                            filesystem_error: None,
+                        },
+                    );
+                }
+            }
         }
     }
 
-    // No pre_server_specialize override — the trait default is empty,
-    // which is what we want: system_server isn't in scope for this module.
+    fn pre_server_specialize<'a>(
+        &self,
+        mut api: ZygiskApi<'a, V2>,
+        _env: JNIEnv<'a>,
+        _args: &'a mut ServerSpecializeArgs<'_>,
+    ) {
+        // Native app hooks never run in system_server. Its Java hooks are
+        // owned by LSPosed; retaining this unrelated .so serves no purpose.
+        self.retire_specialization(|| mark_cleanup(&mut api));
+    }
 }
 
-fn write_status_file(report: &HookInstallReport) {
+impl VpnHide {
+    fn retire_specialization(&self, unload: impl FnOnce()) {
+        self.target_hookmask.store(0, Ordering::Relaxed);
+        self.report_status
+            .store(Reporter::None as u8, Ordering::Relaxed);
+        unload();
+    }
+}
+
+fn write_status_file(path: &str, report: &HookInstallReport) {
     let boot_id = match fs::read_to_string("/proc/sys/kernel/random/boot_id") {
         Ok(v) => v.trim().to_string(),
         Err(err) => {
@@ -381,24 +343,34 @@ fn write_status_file(report: &HookInstallReport) {
         .as_deref()
         .unwrap_or_default()
         .replace(['\n', '\r'], " ");
-    let content = format!(
-        "version={}\nboot_id={}\npid={}\ntimestamp={}\nrequested_hooks={:x}\ninstalled_hooks={:x}\nfilesystem_error={}\n",
-        env!("CARGO_PKG_VERSION"),
-        boot_id,
-        process::id(),
-        timestamp,
-        report.requested_mask,
-        report.installed_mask,
-        filesystem_error,
-    );
-    if let Some(parent) = Path::new(APP_STATUS_FILE).parent() {
-        if let Err(err) = fs::create_dir_all(parent) {
-            error!("failed to create status dir {}: {err}", parent.display());
-            return;
-        }
+    let pid = process::id();
+    let start = if path == WORKER_FILE {
+        fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|s| process_start_ticks(&s, pid))
+    } else {
+        None
+    };
+    let mut content = HookReport {
+        generation: CACHED_CONFIG
+            .get()
+            .and_then(|cfg| cfg.authorization_generation),
+        requested: report.requested_mask,
+        installed: report.installed_mask,
     }
-    match fs::write(APP_STATUS_FILE, content) {
-        Ok(()) => info!("wrote zygisk status heartbeat to {APP_STATUS_FILE}"),
+    .encode(&boot_id, pid, start);
+    content.push_str(&format!(
+        "version={}\ntimestamp={timestamp}\nfilesystem_error={filesystem_error}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    if let Some(parent) = Path::new(path).parent()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        error!("failed to create status dir {}: {err}", parent.display());
+        return;
+    }
+    match fs::write(path, content) {
+        Ok(()) => info!("wrote zygisk status heartbeat to {path}"),
         Err(err) => error!("failed to write status heartbeat: {err}"),
     }
 }
@@ -414,6 +386,24 @@ struct HookDesc {
     hook_id: Hook,
     replacement: *mut c_void,
     store_orig: fn(*const ()),
+}
+
+// Some bionic builds export the same implementation under both names.
+// Shadowhook in unique mode rejects a second registration at the same
+// address. Only coalesce a known ABI spelling of an earlier, installed entry.
+fn installed_alias<'a>(
+    name: &CStr,
+    mut installed: impl Iterator<Item = &'a CStr>,
+    resolve: impl Fn(&CStr) -> *mut c_void,
+) -> bool {
+    let Some(base) = name.to_bytes().strip_suffix(b"64") else {
+        return false;
+    };
+    let Some(original) = installed.find(|symbol| symbol.to_bytes() == base) else {
+        return false;
+    };
+    let address = resolve(original);
+    !address.is_null() && address == resolve(name)
 }
 
 #[derive(Debug)]
@@ -668,33 +658,50 @@ fn install_hooks(hookmask: u32) -> Result<HookInstallReport, String> {
 
     let mut filesystem_stubs = Vec::with_capacity(filesystem_table.len());
     if filesystem_requested && filesystem_error.is_none() {
-        for desc in filesystem_table {
+        // Resolve only in the already loaded libc. A missing symbol still
+        // follows normal registration and rollback, including on 32-bit.
+        // SAFETY: static, NUL-terminated library name and a read-only lookup.
+        let library =
+            unsafe { libc::dlopen(c"libc.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+        for (index, desc) in filesystem_table.iter().enumerate() {
+            let previous = std::iter::once(c"openat")
+                .chain(filesystem_table[..index].iter().map(|entry| entry.sym));
+            if !library.is_null()
+                && installed_alias(desc.sym, previous, |symbol| {
+                    // SAFETY: the handle stays open for this loop and all names are static.
+                    unsafe { libc::dlsym(library, symbol.as_ptr()) }
+                })
+            {
+                continue;
+            }
             match hook_libc_sym(desc.sym, desc.replacement, desc.store_orig) {
                 Ok(stub) => filesystem_stubs.push(stub),
                 Err(err) => {
                     rollback_hooks(&mut filesystem_stubs);
-                    if !proc_open_requested {
-                        if let Some(stub) = shared_openat_stub.take() {
-                            rollback_hook(stub);
-                        }
+                    if !proc_open_requested && let Some(stub) = shared_openat_stub.take() {
+                        rollback_hook(stub);
                     }
                     filesystem_error = Some(err);
                     break;
                 }
             }
         }
+        if !library.is_null() {
+            // SAFETY: release exactly the reference acquired by dlopen above.
+            unsafe { libc::dlclose(library) };
+        }
         // getdents64 is a best-effort addition on top of readdir*: some bionic
         // versions do not export it as a dynamic symbol, and its absence must NOT
         // tear down the whole filesystem feature (readdir/open/stat still hide the
         // paths). So hook it outside the fatal loop and ignore a resolution failure.
-        if filesystem_error.is_none() {
-            if let Ok(stub) = hook_libc_sym(
+        if filesystem_error.is_none()
+            && let Ok(stub) = hook_libc_sym(
                 c"getdents64",
                 hooked_getdents64 as *mut _,
                 set_real_getdents64_ptr,
-            ) {
-                filesystem_stubs.push(stub);
-            }
+            )
+        {
+            filesystem_stubs.push(stub);
         }
     }
 
@@ -904,6 +911,40 @@ mod target_lookup_tests {
     }
 }
 
+#[cfg(test)]
+mod symbol_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_already_registered_matching_abi_alias_can_share_an_entry() {
+        let address = ptr::dangling_mut::<u8>().cast::<c_void>();
+        let other = ptr::dangling_mut::<u64>().cast::<c_void>();
+        let same = |_: &CStr| address;
+        for (base, alias) in [
+            (c"open", c"open64"),
+            (c"openat", c"openat64"),
+            (c"stat", c"stat64"),
+            (c"fstat", c"fstat64"),
+            (c"lstat", c"lstat64"),
+            (c"fstatat", c"fstatat64"),
+            (c"readdir", c"readdir64"),
+        ] {
+            assert!(installed_alias(alias, [base].into_iter(), same));
+            assert!(!installed_alias(alias, [base].into_iter(), |s| {
+                if s == base { address } else { other }
+            }));
+            assert!(!installed_alias(alias, [base].into_iter(), |_| {
+                ptr::null_mut()
+            }));
+            assert!(!installed_alias(alias, [base].into_iter(), |s| {
+                if s == base { address } else { ptr::null_mut() }
+            }));
+            assert!(!installed_alias(alias, [c"other"].into_iter(), same));
+        }
+        assert!(!installed_alias(c"open", [c"openat"].into_iter(), same));
+    }
+}
+
 fn zygisk_hook_enabled(hookmask: u32, hook: Hook) -> bool {
     hookmask & hook.bit() != 0
 }
@@ -923,6 +964,42 @@ fn read_jstring<'a>(env: &JNIEnv<'a>, jstr: &JString<'a>) -> Option<String> {
 
 register_module!(VpnHide);
 
-// Empty companion — declared so we don't have to recompile the .so if we
-// ever want to add a root-privileged helper later.
-register_companion!(|_| ());
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+    #[test]
+    fn only_our_two_processes_have_reporters() {
+        assert_eq!(Reporter::for_process(Some(APP_PACKAGE)), Reporter::Main);
+        assert_eq!(
+            Reporter::for_process(Some(WORKER_PROCESS)),
+            Reporter::Worker
+        );
+        assert_ne!(APP_STATUS_FILE, WORKER_FILE);
+        for name in [
+            None,
+            Some("other:diagnostics"),
+            Some("dev.okhsunrog.vpnhide:other"),
+        ] {
+            assert_eq!(Reporter::for_process(name), Reporter::None);
+        }
+    }
+
+    #[test]
+    fn outside_app_scope_clears_hook_and_heartbeat_state_before_unload_request() {
+        let module = VpnHide::default();
+        module.target_hookmask.store(u32::MAX, Ordering::Relaxed);
+        module
+            .report_status
+            .store(Reporter::Worker as u8, Ordering::Relaxed);
+        let mut calls = 0;
+        module.retire_specialization(|| {
+            assert_eq!(module.target_hookmask.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                module.report_status.load(Ordering::Relaxed),
+                Reporter::None as u8
+            );
+            calls += 1;
+        });
+        assert_eq!(calls, 1);
+    }
+}

@@ -1,0 +1,74 @@
+[
+  {
+    "session": 42,
+    "state": {
+      "kind": "recording"
+    },
+    "started_at_ms": 1760000000000,
+    "duration_ms": 1500,
+    "bytes": 4096,
+    "truncated": false,
+    "max_bytes": 67108864,
+    "max_duration_ms": 1800000,
+    "delivered": false,
+    "debug": {
+      "previous_debug": false,
+      "previous_debug_switch": false,
+      "restore": "held"
+    }
+  },
+  {
+    "session": 43,
+    "state": {
+      "kind": "auto_stopped",
+      "reason": "size_cap"
+    },
+    "started_at_ms": 1760000000000,
+    "duration_ms": 600000,
+    "bytes": 67108864,
+    "truncated": true,
+    "max_bytes": 67108864,
+    "max_duration_ms": 1800000,
+    "file": "/data/user_de/0/x/vpnhide-core-export/logcat-session-43.txt",
+    "delivered": false,
+    "debug": {
+      "previous_debug": false,
+      "previous_debug_switch": false,
+      "restore": "user_choice"
+    }
+  },
+  {
+    "session": 44,
+    "state": {
+      "kind": "auto_stopped",
+      "reason": "logcat_exited"
+    },
+    "started_at_ms": 1,
+    "duration_ms": 2,
+    "bytes": 3,
+    "truncated": false,
+    "max_bytes": 67108864,
+    "max_duration_ms": 1800000,
+    "logcat_exit": 1,
+    "delivered": true
+  },
+  {
+    "session": 45,
+    "state": {
+      "kind": "auto_stopped",
+      "reason": "core_restarted"
+    },
+    "started_at_ms": 1,
+    "duration_ms": 900000,
+    "bytes": 1048576,
+    "truncated": false,
+    "max_bytes": 67108864,
+    "max_duration_ms": 1800000,
+    "delivered": false,
+    "debug": {
+      "previous_debug": false,
+      "previous_debug_switch": false,
+      "restore": "restored"
+    }
+  }
+]

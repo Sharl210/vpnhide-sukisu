@@ -10,8 +10,11 @@ covers which vector), and [lsposed/AGENTS.md](../lsposed/AGENTS.md) (the Kotlin
 module architecture). The wire the state file speaks is in
 [protocol.md](protocol.md).
 
-The hooks live in `lsposed/app/src/main/kotlin/dev/okhsunrog/vpnhide/hook/HookEntry.kt`;
-the state file they publish is written by `LsposedState.kt` and rendered by
+The hooks live in `lsposed/app/src/main/kotlin/dev/okhsunrog/vpnhide/hook/SystemServerHooks.kt`;
+`HookEntry` is a small process gate that defers server-only class loading until
+its system-server condition holds. The optimizer preserves this boundary: an
+LSPosed manager can load the module in its own application and diagnostic worker.
+The state file they publish is written by `LsposedState.kt` and rendered by
 `HookDiagnostics.kt`.
 
 ## 1. Two hook families (why some checks pass while others leak)
@@ -54,6 +57,8 @@ On services with the Bundle dispatcher, the outer builder and frozen-receiver
 queue keep the original VPN identity; rewriting happens only at final delivery.
 The router asks the service to build recipient-redacted cover payloads, tracks
 one visible best handle per registration, and maps loss to that delivered handle.
+During a rebuilt delivery, only the bundle for the same registration and cover
+skips routing. Nested callbacks for other networks still go through VPN filtering.
 `LISTEN_FOR_BEST` uses that lifecycle; only an ordinary `LISTEN` suppresses VPN
 matches without replacement. On older single-dispatch services, LOST is sent
 using the platform's NetworkRequest/Network message shape. PendingIntents retain
@@ -196,7 +201,7 @@ sections. Open the bundle's `hookReport` field and read §3–§5.
 
 ## 8. The attach mechanism (developers)
 
-`HookEntry.installConnectivityServiceHook` only ever attaches from the **live
+`SystemServerHooks.installConnectivityServiceHook` only ever attaches from the **live
 service binder**, never via the raw `system_server` classloader. A classloader
 attach at install time runs *before* `ConnectivityService` is constructed; ART
 then replaces the method entries during class init/compile and the hooks

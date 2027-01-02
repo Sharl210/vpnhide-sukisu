@@ -1,10 +1,11 @@
 {
-    "schema": 2,
+    "schema": 26,
     "generatedAt": "2026-08-22T12:00:00+0300",
     "captureKind": "debug",
     "app": {
         "packageName": "dev.okhsunrog.vpnhide",
-        "version": "1.2.5 (10205)"
+        "version": "1.2.5 (10205)",
+        "preferredCoreInstallMethod": "direct_root"
     },
     "device": {
         "manufacturer": "Google",
@@ -13,85 +14,350 @@
         "sdk": 36,
         "abis": [
             "arm64-v8a"
-        ]
+        ],
+        "pageSizeBytes": 4096
     },
     "selfNeedsRestart": false,
-    "gate": "ROUTED",
-    "selfTestRunId": 4,
-    "diagnostics": {
-        "eligibility": "Eligible",
-        "activeRunId": 5,
-        "activeStage": "Core",
-        "lastAttempt": {
-            "runId": 4,
-            "outcome": "Failed",
-            "failure": "ExecutionFailed",
-            "eligibility": null
-        },
-        "measurement": {
-            "runId": 3,
-            "startedAt": 1755856800000,
-            "endedAt": 1755856802000,
-            "completed": true,
-            "interrupted": false,
-            "observationId": 7
-        },
-        "applicability": "Changed",
-        "evidence": {
-            "hidden": 9,
-            "systemBlocked": 1,
-            "nothingToLeak": 2,
-            "leaks": 0,
-            "notMeasured": 0,
-            "notRun": 0,
-            "uncoveredLeaks": 0,
-            "conclusion": "NoObservedLeak"
-        },
-        "currentSuccess": false,
-        "probeUnavailable": true,
-        "lastKnownRouting": "VpnOff",
-        "routingRead": {
-            "reason": "Transition",
-            "pendingMs": 820
-        },
-        "snapshot": {
-            "revision": 12,
-            "rootObservationId": 9,
-            "rootGeneration": 3,
-            "rootCurrent": true,
-            "routingObservationId": 8,
-            "routingGeneration": 4,
-            "changeEpoch": 2
+    "gate": null,
+    "selfTestRunId": null,
+    "diagnostics": null,
+    "nativeStatus": {
+        "current": true,
+        "epoch": 7,
+        "sourceSequence": 3,
+        "connectionGeneration": 1,
+        "configRevision": 0,
+        "model": {
+            "boot": {
+                "bootId": "boot-1",
+                "decidedAtMs": 1,
+                "outcome": {
+                    "kind": "selected",
+                    "backend": "Builtin",
+                    "mode": "Adopted",
+                    "filesystemHiding": false
+                },
+                "installed": [],
+                "live": [
+                    "Builtin"
+                ],
+                "staged": [],
+                "kmod": null,
+                "zygiskTargets": {
+                    "kind": "not_installed"
+                },
+                "obsoleteModules": []
+            },
+            "selected": {
+                "backend": "Builtin",
+                "source": "builtin",
+                "manifestSha256": null,
+                "sourceCommit": null,
+                "payloadSha256": null
+            },
+            "applied": "Builtin",
+            "observed": "Builtin",
+            "displayed": {
+                "backend": "Builtin",
+                "source": "builtin",
+                "manifestSha256": null,
+                "sourceCommit": null,
+                "payloadSha256": null
+            },
+            "observation": "current",
+            "runtime": {
+                "backend": "Builtin",
+                "kernelVersion": 0,
+                "installedHooks": 33555455,
+                "statusError": 0
+            },
+            "observationError": null,
+            "attempts": [],
+            "delivery": {
+                "backend": "Builtin",
+                "id": {
+                    "kind": "direct",
+                    "sequence": 1
+                },
+                "configRevision": 0,
+                "result": {
+                    "state": "applied",
+                    "reason": null,
+                    "restart": null
+                },
+                "wireSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "detail": null
+            },
+            "requiredHooks": 33555455,
+            "installedHooks": 33555455,
+            "missingHooks": 0,
+            "setup": "setup_ready",
+            "filesystem": "disabled",
+            "legacyInstalled": []
         }
     },
-    "nativeVerdict": "Ok",
-    "javaVerdict": "Ok",
-    "report": {
-        "gate": "ROUTED",
-        "native": {
-            "layer": "NATIVE",
-            "backend": "Kmod",
-            "status": {
-                "kind": "active",
-                "hidden": 0,
-                "leaks": 0
+    "autonomousDiagnostics": {
+        "availability": "published",
+        "current": true,
+        "sourceEpoch": 9,
+        "sourceConfigRevision": 3,
+        "sourceSequence": 12,
+        "connectionGeneration": 1,
+        "snapshotRevision": 14,
+        "rootObservationId": 9,
+        "rootGeneration": 3,
+        "rootJoined": true,
+        "rootSourceEpoch": 9,
+        "rootSourceSequence": 12,
+        "rootSourceConnectionGeneration": 1,
+        "rootSourceConfigRevision": 3,
+        "selectedBackend": "kmod",
+        "appliedBackend": "kmod",
+        "mutationHeld": false,
+        "heldResources": [],
+        "provenance": "retained_core_publication",
+        "run": {
+            "session": 99,
+            "coreEpoch": 9,
+            "bootId": "boot-1",
+            "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "runtimeSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "platformSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "contract": 3,
+            "stale": false,
+            "frameworkAttribution": {
+                "session": 99,
+                "coreEpoch": 9,
+                "bootId": "boot-1",
+                "workerUid": 10041,
+                "workerPid": 2345,
+                "workerStartTicks": 15000,
+                "systemServerPid": 100,
+                "systemServerStartTicks": 320,
+                "hookSourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "sourceProfileSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
             },
-            "unownedLeaks": 0,
-            "checks": []
-        },
-        "java": {
-            "layer": "JAVA",
-            "backend": null,
-            "status": {
-                "kind": "active",
-                "hidden": 0,
-                "leaks": 0
+            "binding": null,
+            "addresses": null,
+            "procInterfaces": null,
+            "sysInterfaces": null,
+            "filesystem": null,
+            "routes": {
+                "provenChecks": [
+                    "libc.netlink_ipv4",
+                    "libc.rule_ipv4"
+                ],
+                "leakedChecks": [
+                    "syscall.proc_ipv6"
+                ],
+                "controls": [
+                    "probe_unavailable"
+                ]
             },
-            "unownedLeaks": 0,
-            "checks": []
+            "zygisk": null
         },
-        "complete": true
+        "assessment": {
+            "phase": "finished",
+            "verdict": "leaked",
+            "checks": [
+                {
+                    "check": "ioctl_flags",
+                    "outcome": "proven",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "ioctl_mtu",
+                    "outcome": "proven",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "getifaddrs",
+                    "outcome": "proven",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "netlink_links",
+                    "outcome": "proven",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "ioctl_addresses",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "bind_to_device",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "netlink_addresses",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "netlink_routes",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "netlink_rules",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "proc_routes",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "proc_interfaces",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "sys_interfaces",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "framework_networks",
+                    "outcome": "leaked",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "framework_default_network",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "framework_capabilities",
+                    "outcome": "proven",
+                    "androidAccessDenied": false,
+                    "reason": null,
+                    "coverage": []
+                },
+                {
+                    "check": "framework_link_properties",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "framework_legacy_info",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "framework_callbacks",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                },
+                {
+                    "check": "framework_pending_intent",
+                    "outcome": "unverified",
+                    "androidAccessDenied": false,
+                    "reason": {
+                        "kind": "evidence_unavailable"
+                    },
+                    "coverage": []
+                }
+            ],
+            "nativeControls": [],
+            "frameworkControls": [
+                "probe_unavailable"
+            ],
+            "reuseBlockers": [],
+            "failure": null,
+            "cleanupConfirmed": null,
+            "nativeVerdict": "unverified",
+            "frameworkVerdict": "leaked"
+        },
+        "delivery": {
+            "native": {
+                "state": "restart_required",
+                "reason": null,
+                "restart": "device"
+            },
+            "ports_ipv4": {
+                "state": "applied",
+                "reason": null,
+                "restart": null
+            },
+            "ports_ipv6": {
+                "state": "failed",
+                "reason": "firewall_rejected",
+                "restart": null
+            }
+        },
+        "portsAttempt": {
+            "source": "boot",
+            "targetCount": 2,
+            "netdReady": true,
+            "detail": "IPv6 rejected",
+            "atMs": 1
+        }
     },
+    "nativeVerdict": null,
+    "javaVerdict": null,
+    "report": null,
     "backends": {
         "kmod": {
             "kind": "installed",
@@ -178,79 +444,557 @@
                 "runtimeCheckable": true
             }
         },
-        "nativeInstallRecommendation": null,
-        "kmodLoadStatus": null,
         "protection": {
-            "kind": "blocked",
-            "gate": "VPN_OFF"
+            "kind": "autonomous",
+            "evidence": {
+                "availability": "published",
+                "current": true,
+                "sourceEpoch": 9,
+                "sourceConfigRevision": 3,
+                "sourceSequence": 12,
+                "connectionGeneration": 1,
+                "snapshotRevision": 14,
+                "rootObservationId": 9,
+                "rootGeneration": 3,
+                "rootJoined": true,
+                "rootSourceEpoch": 9,
+                "rootSourceSequence": 12,
+                "rootSourceConnectionGeneration": 1,
+                "rootSourceConfigRevision": 3,
+                "selectedBackend": "kmod",
+                "appliedBackend": "kmod",
+                "mutationHeld": false,
+                "heldResources": [],
+                "provenance": "retained_core_publication",
+                "run": {
+                    "session": 99,
+                    "coreEpoch": 9,
+                    "bootId": "boot-1",
+                    "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "runtimeSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "platformSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                    "contract": 3,
+                    "stale": false,
+                    "frameworkAttribution": {
+                        "session": 99,
+                        "coreEpoch": 9,
+                        "bootId": "boot-1",
+                        "workerUid": 10041,
+                        "workerPid": 2345,
+                        "workerStartTicks": 15000,
+                        "systemServerPid": 100,
+                        "systemServerStartTicks": 320,
+                        "hookSourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                        "sourceProfileSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                    },
+                    "binding": null,
+                    "addresses": null,
+                    "procInterfaces": null,
+                    "sysInterfaces": null,
+                    "filesystem": null,
+                    "routes": {
+                        "provenChecks": [
+                            "libc.netlink_ipv4",
+                            "libc.rule_ipv4"
+                        ],
+                        "leakedChecks": [
+                            "syscall.proc_ipv6"
+                        ],
+                        "controls": [
+                            "probe_unavailable"
+                        ]
+                    },
+                    "zygisk": null
+                },
+                "assessment": {
+                    "phase": "finished",
+                    "verdict": "leaked",
+                    "checks": [
+                        {
+                            "check": "ioctl_flags",
+                            "outcome": "proven",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "ioctl_mtu",
+                            "outcome": "proven",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "getifaddrs",
+                            "outcome": "proven",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "netlink_links",
+                            "outcome": "proven",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "ioctl_addresses",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "bind_to_device",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "netlink_addresses",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "netlink_routes",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "netlink_rules",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "proc_routes",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "proc_interfaces",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "sys_interfaces",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_networks",
+                            "outcome": "leaked",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_default_network",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_capabilities",
+                            "outcome": "proven",
+                            "androidAccessDenied": false,
+                            "reason": null,
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_link_properties",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_legacy_info",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_callbacks",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        },
+                        {
+                            "check": "framework_pending_intent",
+                            "outcome": "unverified",
+                            "androidAccessDenied": false,
+                            "reason": {
+                                "kind": "evidence_unavailable"
+                            },
+                            "coverage": []
+                        }
+                    ],
+                    "nativeControls": [],
+                    "frameworkControls": [
+                        "probe_unavailable"
+                    ],
+                    "reuseBlockers": [],
+                    "failure": null,
+                    "cleanupConfirmed": null,
+                    "nativeVerdict": "unverified",
+                    "frameworkVerdict": "leaked"
+                },
+                "delivery": {
+                    "native": {
+                        "state": "restart_required",
+                        "reason": null,
+                        "restart": "device"
+                    },
+                    "ports_ipv4": {
+                        "state": "applied",
+                        "reason": null,
+                        "restart": null
+                    },
+                    "ports_ipv6": {
+                        "state": "failed",
+                        "reason": "firewall_rejected",
+                        "restart": null
+                    }
+                },
+                "portsAttempt": {
+                    "source": "boot",
+                    "targetCount": 2,
+                    "netdReady": true,
+                    "detail": "IPv6 rejected",
+                    "atMs": 1
+                }
+            }
         },
-        "nativePartialHooks": false,
         "messages": [],
-        "installedOptionalHooks": [],
-        "legacyImport": null
+        "legacyImport": null,
+        "core": {
+            "health": "Ready",
+            "installedVersion": "2.0.2",
+            "detail": null,
+            "ports": "Unknown",
+            "portsTargets": null,
+            "runningVersion": "2.0.0"
+        },
+        "nativeStatus": null
     },
     "beforeCapture": {
         "observedAt": "2026-08-22T11:59:59+0300",
-        "diagnostics": {
-            "eligibility": "Eligible",
-            "activeRunId": 5,
-            "activeStage": "Core",
-            "lastAttempt": {
-                "runId": 4,
-                "outcome": "Failed",
-                "failure": "ExecutionFailed",
-                "eligibility": null
+        "diagnostics": null,
+        "autonomousDiagnostics": {
+            "availability": "published",
+            "current": false,
+            "sourceEpoch": 9,
+            "sourceConfigRevision": 3,
+            "sourceSequence": 12,
+            "connectionGeneration": 1,
+            "snapshotRevision": 14,
+            "rootObservationId": 9,
+            "rootGeneration": 3,
+            "rootJoined": true,
+            "rootSourceEpoch": 9,
+            "rootSourceSequence": 12,
+            "rootSourceConnectionGeneration": 1,
+            "rootSourceConfigRevision": 3,
+            "selectedBackend": "kmod",
+            "appliedBackend": "kmod",
+            "mutationHeld": false,
+            "heldResources": [],
+            "provenance": "retained_core_publication",
+            "run": {
+                "session": 99,
+                "coreEpoch": 9,
+                "bootId": "boot-1",
+                "policySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "runtimeSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "platformSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "contract": 3,
+                "stale": false,
+                "frameworkAttribution": {
+                    "session": 99,
+                    "coreEpoch": 9,
+                    "bootId": "boot-1",
+                    "workerUid": 10041,
+                    "workerPid": 2345,
+                    "workerStartTicks": 15000,
+                    "systemServerPid": 100,
+                    "systemServerStartTicks": 320,
+                    "hookSourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "sourceProfileSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                },
+                "binding": null,
+                "addresses": null,
+                "procInterfaces": null,
+                "sysInterfaces": null,
+                "filesystem": null,
+                "routes": {
+                    "provenChecks": [
+                        "libc.netlink_ipv4",
+                        "libc.rule_ipv4"
+                    ],
+                    "leakedChecks": [
+                        "syscall.proc_ipv6"
+                    ],
+                    "controls": [
+                        "probe_unavailable"
+                    ]
+                },
+                "zygisk": null
             },
-            "measurement": {
-                "runId": 3,
-                "startedAt": 1755856800000,
-                "endedAt": 1755856802000,
-                "completed": true,
-                "interrupted": false,
-                "observationId": 7
+            "assessment": {
+                "phase": "finished",
+                "verdict": "leaked",
+                "checks": [
+                    {
+                        "check": "ioctl_flags",
+                        "outcome": "proven",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "ioctl_mtu",
+                        "outcome": "proven",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "getifaddrs",
+                        "outcome": "proven",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "netlink_links",
+                        "outcome": "proven",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "ioctl_addresses",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "bind_to_device",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "netlink_addresses",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "netlink_routes",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "netlink_rules",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "proc_routes",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "proc_interfaces",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "sys_interfaces",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_networks",
+                        "outcome": "leaked",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_default_network",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_capabilities",
+                        "outcome": "proven",
+                        "androidAccessDenied": false,
+                        "reason": null,
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_link_properties",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_legacy_info",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_callbacks",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    },
+                    {
+                        "check": "framework_pending_intent",
+                        "outcome": "unverified",
+                        "androidAccessDenied": false,
+                        "reason": {
+                            "kind": "evidence_unavailable"
+                        },
+                        "coverage": []
+                    }
+                ],
+                "nativeControls": [],
+                "frameworkControls": [
+                    "probe_unavailable"
+                ],
+                "reuseBlockers": [],
+                "failure": null,
+                "cleanupConfirmed": null,
+                "nativeVerdict": "unverified",
+                "frameworkVerdict": "leaked"
             },
-            "applicability": "Changed",
-            "evidence": {
-                "hidden": 9,
-                "systemBlocked": 1,
-                "nothingToLeak": 2,
-                "leaks": 0,
-                "notMeasured": 0,
-                "notRun": 0,
-                "uncoveredLeaks": 0,
-                "conclusion": "NoObservedLeak"
+            "delivery": {
+                "native": {
+                    "state": "restart_required",
+                    "reason": null,
+                    "restart": "device"
+                },
+                "ports_ipv4": {
+                    "state": "applied",
+                    "reason": null,
+                    "restart": null
+                },
+                "ports_ipv6": {
+                    "state": "failed",
+                    "reason": "firewall_rejected",
+                    "restart": null
+                }
             },
-            "currentSuccess": false,
-            "probeUnavailable": true,
-            "lastKnownRouting": "VpnOff",
-            "routingRead": {
-                "reason": "Transition",
-                "pendingMs": 820
-            },
-            "snapshot": {
-                "revision": 12,
-                "rootObservationId": 9,
-                "rootGeneration": 3,
-                "rootCurrent": true,
-                "routingObservationId": 8,
-                "routingGeneration": 4,
-                "changeEpoch": 2
+            "portsAttempt": {
+                "source": "boot",
+                "targetCount": 2,
+                "netdReady": true,
+                "detail": "IPv6 rejected",
+                "atMs": 1
             }
         },
         "protection": null,
         "messages": [
             {
                 "severity": "WARNING",
-                "text": "Update module",
+                "text": "Restart to load the updated hooks",
                 "action": null,
                 "downloadArtifact": null,
                 "helpArticle": null,
                 "reason": {
-                    "kind": "module_version_mismatch",
+                    "kind": "lsposed_version_mismatch",
                     "parameters": {
-                        "component": "kmod",
-                        "moduleVersion": "1.2.0",
-                        "appVersion": "1.3.0"
+                        "component": "lsposed",
+                        "runningVersion": "1.2.0",
+                        "appVersion": "1.3.0",
+                        "degraded": "false"
                     }
                 },
                 "presentationLanguage": "en"

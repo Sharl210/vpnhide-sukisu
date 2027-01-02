@@ -6,7 +6,7 @@ hook, update the matrix here so the picture stays in one place.
 
 Scope: this file is about **detection vectors and their coverage**. For where
 runtime state is *stored* see [state.md](state.md); for forward-looking work
-see [ROADMAP.md](notes/ROADMAP.md).
+see [ROADMAP.md](../ROADMAP.md).
 
 ---
 
@@ -30,7 +30,7 @@ VPN-manager app at all.
 
 Two recurring assumptions, both documented in ROADMAP:
 
-- **Split tunnel** ([split-tunnel guidance](notes/ROADMAP.md)): the recommended setup
+- **Split tunnel** ([split-tunnel guidance](../ROADMAP.md)): the recommended setup
   keeps target apps *outside* the tunnel, so handing them a physical network
   identity is consistent with where their traffic actually goes.
 - Server-side signals (egress IP geolocation, DNS, latency) **cannot** be fixed
@@ -75,8 +75,8 @@ Key consequences:
     - **built-in** (`CONFIG_VPNHIDE=y`) is the same driver compiled into the
       kernel, for kernels the `.ko` cannot load on (integrated modules, no
       kprobes, whole-program LTO). Same hooks and coverage as kmod, so the kmod
-      column below applies to it; it ships as kernel patches plus a companion
-      module that carries only the activator.
+      column below applies to it; it ships as kernel patches only (no module:
+      VPN Hide Core adopts the driver).
     - **KPM** is also bypass-proof and out-of-process, but beta and dependent on
       KernelPatch runtime (APatch or KPatch-Next-Module).
     - **Zygisk** is the fallback where no kernel backend is practical — works on
@@ -144,14 +144,19 @@ Notes: bionic's `getifaddrs` itself runs over netlink, so the kernel-backend
 at once. Zygisk additionally unlinks entries from the `getifaddrs` result list
 directly, so it works even if a future bionic stops using netlink.
 
-Both kernel backends can additionally install four VFS entry redirects
-(`filename_lookup`, `do_filp_open`, `vfs_getattr`, and `iterate_dir`) at boot.
-They recognize resolved sysfs/procfs dentries, not pathname strings, so relative
-`openat`, symlink-following, bind-mount, stat/access/readlink, open/fstat, and
-directory-enumeration variants receive the same `ENOENT`/filtered view. This is
-disabled by default because the redirect points are global hot paths even
-though filtering remains per target UID. Enable **Hide VPN filesystem paths**
-in Settings and reboot; when disabled the probes are not registered at all.
+kmod and KPM can install optional VFS entry redirects at boot. Both use
+`filename_lookup`, `do_filp_open`, and `vfs_getattr`. Both cover
+`user_path_at` on 6.12. kmod and 6.12 KPM intercept listings in the
+`kernfs_fop_readdir` and `proc_sys_readdir` filesystem callbacks. These
+entry points remain in the tested Android kernel when Clang inlines
+`filename_lookup` or `iterate_dir` into a syscall path. On older supported
+kernels KPM uses `iterate_dir` for listings.
+
+The filters recognize resolved sysfs/procfs dentries, so relative `openat`,
+symlink-following, bind-mount, stat/access/readlink, open/fstat, and directory
+enumeration can receive the same `ENOENT` or filtered view. Filtering is per
+target UID, while the redirects affect global paths. Enable **Hide VPN
+filesystem paths** in Settings and reboot to install the optional probes.
 
 Zygisk projects the same optional feature into hook bit 27 and installs an
 atomic process-local group for bionic `open*`, `stat`/`lstat`/`fstat`/`fstatat`,
@@ -200,12 +205,18 @@ kernel's original result are overwritten.
   64-bit and modern enumeration uses netlink (which the rtnl/inet fill hooks do
   cover), so this is narrow; closing it means also hooking `compat_sock_ioctl`
   with the compat `ifconf` layout. Deferred (low priority) — see
-  [ROADMAP.md](notes/ROADMAP.md).
+  [ROADMAP.md](../ROADMAP.md).
 
-The KPM backend's `filter_ifconf` compacts the fill the same way the `.ko` does,
-but does not yet reduce the `ifc_req == NULL` size query (it would need raw netdev
-walking by per-kver offset rather than the `.ko`'s rcu helpers); the size-query
-subcase is therefore `.ko`-only for now and remains a known KPM gap.
+KPM also reduces the native ARM64 `ifc_req == NULL` size query. Its bounded,
+read-only walker uses the ioctl socket's namespace under RTNL and no-fault reads.
+Qualified layout candidates must validate object owners, list links and the
+complete original kernel count; missing helpers, malformed objects, count changes
+or ambiguous layouts leave the response unchanged. The filled-buffer compactor
+uses the same interface-label predicate. The mandatory QEMU `ifconf_probe` checks
+size, fill, stale tail and ordinary-address preservation in separate unfiltered and
+protected boots. See the [qualification record](archive/2026-11-03-kpm-ifconf-qualification.md)
+for exact reference kernels and the rejected helper-hook experiment. Vendor
+layouts and genuine 32-bit compat callers are not inferred from these results.
 
 ### 3B. Route table — "is the default route a tunnel?"
 
@@ -244,7 +255,14 @@ cheap and correct when such a route is present; see issue discussion.
 | `setsockopt(SO_BINDTODEVICE)` / `SO_BINDTOIFINDEX` | bind success and `getsockopt` state reveal or select a hidden iface | ✅ pre-mutation entry redirect | ✅ pre-mutation rejection | ⚠️ bionic `setsockopt` only | — | |
 | `/proc/net/tcp` | local addr hex per socket | — | — | ✅ `filter_tcp4_buf` (by VPN addr) | — | 🔒 often denied |
 | `/proc/net/tcp6` | 32-hex local addr | — | — | ✅ `filter_tcp6_buf` | — | 🔒 |
-| `/proc/net/if_inet6` | IPv6 addrs, iface last field | — | — | ✅ `filter_if_inet6_buf` | — | 🔒 |
+| `/proc/net/dev` | Interface names and traffic counters | ✅ `dev_seq_show` | ✅ `dev_seq_show` | ✅ `filter_dev_buf` | — | 🔒 |
+| `/proc/net/if_inet6` | IPv6 addrs, iface last field | ✅ `if6_seq_show` | ✅ `if6_seq_show` | ✅ `filter_if_inet6_buf` | — | 🔒 |
+
+The installed Pixel Builtin before the fix exposed both proc interface
+surfaces to readers allowed by SELinux. The current Builtin integration
+filters both proc sequences with its interface and IPv6 enumeration masks.
+The [diagnostics notes](diagnostics.md#implemented-scope-and-remaining-implementation)
+record the same-UID test and the ordinary Android app denial.
 
 Since Linux 5.7, an unprivileged process can perform the first interface
 bind, so `curl --interface tun0 ...` or a raw `setsockopt` syscall is a real
@@ -306,23 +324,21 @@ This vector is deliberately tested by a raw `svc` probe. A second, non-target
 UID inspects the same inherited socket after the target call, so a backend that
 only rewrites errno while leaving the socket bound fails the test.
 
-The three procfs rows remain **Zygisk-only** today: kernel backends hide IPv6
-addresses on the netlink `RTM_GETADDR` path but do **not** hook `if_inet6_seq_show`,
-`tcp4_seq_show`, or `tcp6_seq_show`, so the procfs equivalents leak under a
-raw-syscall reader that SELinux happens to allow. Candidate kernel-backend work
-if a real detector uses them.
+The socket rows in `/proc/net/tcp` and `/proc/net/tcp6` remain Zygisk-only. A
+direct-syscall reader with SELinux access can still see those rows.
 
 ### 3D. Framework network APIs (Java) — lsposed territory
 
 All `system_server` Binder results, sanitized before they reach the app. Native
 and kernel layers cannot fake these coherently. See
-[lsposed/AGENTS.md](../lsposed/AGENTS.md) and `HookEntry.kt` for the full list;
+[lsposed/AGENTS.md](../lsposed/AGENTS.md) and `SystemServerHooks.kt` for the full list;
 summary:
 
 | Vector | API | Sanitization (lsposed) |
 |---|---|---|
 | VPN transport flag | `NetworkCapabilities.hasTransport(TRANSPORT_VPN)` | strip `TRANSPORT_VPN`, add `NET_CAPABILITY_NOT_VPN`, clear `TransportInfo` |
 | Active network is VPN | `getActiveNetwork()` / `Network.writeToParcel` | swap the VPN `Network` handle for the cover network AOSP resolves behind the VPN for that uid (its declared underlying, else the uid's default) |
+| Legacy active network | `getActiveNetworkInfo()` / `getActiveNetworkInfoForUid()` | replace a VPN reply with Android's UID-filtered information for the same visible network. Preserve non-VPN and null replies. If blocked or no replacement is available, return null. |
 | Network enumeration | `getAllNetworks()` | drop VPN handles from the array |
 | Legacy VPN type state | `getNetworkInfo(TYPE_VPN)` / `getAllNetworkInfo()` | retain inactive VPN entries; replace active entries with the platform's absent-network state (`DISCONNECTED` or policy `BLOCKED`); preserve original `null` |
 | Legacy VPN handle | `getNetworkForType(TYPE_VPN)` | return `null` (no connected VPN handle) |
@@ -405,23 +421,25 @@ detectors actually probe:
   `recv`, `recvfrom`, `__recvfrom_chk`. A detector reading a netlink socket via
   plain `read()`/`readv()` or `recvmmsg` would slip past. Not seen in the wild
   yet; add hooks if it appears.
-- **Kernel-backend procfs gap:** no `if_inet6` / `tcp` / `tcp6` seq-file hooks
+- **Kernel-backend procfs gap:** no `tcp` / `tcp6` seq-file hooks
   in `.ko` or KPM (3C).
-- **Filesystem hiding is optional in both kernel backends.** It must be selected
-  before reboot so the hot VFS probes are absent entirely on default boots.
-  Zygisk does not cover the sysfs/proc-sys interface-node vectors.
-- **KPM SIOCGIFCONF size-query gap:** KPM compacts the returned ifreq array but
-  does not yet reduce the `ifc_req == NULL` size query the `.ko` handles (3A).
+- **Filesystem hiding is optional.** Kernel backends use a boot-time option.
+  For Zygisk the [libc group](../zygisk/README.md) applies when a selected
+  app restarts. Direct system calls and paths through unrelated aliases
+  remain outside that coverage.
+- **KPM SIOCGIFCONF qualification:** native ARM64 NULL-query projection requires
+  a uniquely validated reference layout and helpers (3A). Unknown vendor layouts
+  and 32-bit compat enumeration remain unverified.
 - **Single-lookup route** (`rt_fill_info`) is intentionally unhooked — no stable
   static-function ABI; low value under split tunnel. See
-  [ROADMAP.md](notes/ROADMAP.md).
+  [ROADMAP.md](../ROADMAP.md).
 - **Host-route logic is inert under Android `VpnService`** (`protect()` path,
   3B). Kept for desktop-style VPNs.
 - **Server-side signals are out of scope** (egress IP, DNS, RTT). Split-tunnel
   guidance is the mitigation, not code.
 - **VPN-preserving mode** (keep target traffic *inside* the tunnel while hidden)
   is future work; today the physical-handle swap assumes split tunnel. See
-  [ROADMAP.md](notes/ROADMAP.md), issue #130.
+  [ROADMAP.md](../ROADMAP.md), issue #130.
 
 ---
 
@@ -429,10 +447,10 @@ detectors actually probe:
 
 | Layer | Entry points |
 |---|---|
-| kmod | `kmod/vpnhide_kmod.c` (10 kretprobes + socket-bind redirects + four optional VFS redirects); iface matcher `kmod/generated/iface_lists.h` |
+| kmod | `kmod/vpnhide_kmod.c` (10 kretprobes, socket-bind redirects, optional VFS redirects); iface matcher `kmod/generated/iface_lists.h` |
 | KPM | `kmod/kpm/vpnhide_kpm.c` (KernelPatch inline hooks + ctl0, including four optional VFS hooks); offsets in `kmod/kpm/kver_offsets.h` |
 | zygisk | `zygisk/src/hooks.rs` (ioctl/getifaddrs/openat/recv*); `zygisk/src/filter.rs` (procfs + netlink filters) |
-| lsposed | `lsposed/app/.../hook/HookEntry.kt`, `hook/PackageVisibilityHooks.kt`; iface matcher `.../generated/IfaceLists.kt` |
+| lsposed | `lsposed/app/.../hook/SystemServerHooks.kt`, `hook/PackageVisibilityHooks.kt`; iface matcher `.../generated/IfaceLists.kt` |
 | iface match rules | single source of truth `data/interfaces.toml` → `scripts/codegen-interfaces.py` renders all four targets (kmod/KPM C, zygisk Rust, lsposed native Rust, lsposed Kotlin) |
 
 The interface-name patterns (`tun`/`tap`/`wg`/`ppp`/`ipsec`/`xfrm`/`utun`/`l2tp`/`gre`,

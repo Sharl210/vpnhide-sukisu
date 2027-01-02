@@ -57,7 +57,6 @@ import dev.okhsunrog.vpnhide.PortPolicyMode
 import dev.okhsunrog.vpnhide.PortPolicyUiMode
 import dev.okhsunrog.vpnhide.PortRule
 import dev.okhsunrog.vpnhide.R
-import dev.okhsunrog.vpnhide.activeNativeBackendId
 import dev.okhsunrog.vpnhide.buildCanonicalConfigFromTargetsSnapshot
 import dev.okhsunrog.vpnhide.nativeHookEntriesFor
 import dev.okhsunrog.vpnhide.next
@@ -99,8 +98,6 @@ internal data class AppEntry(
     val appHiding: Boolean = false,
     val ports: Boolean = false,
     val portPolicy: PortPolicy? = null,
-    val declaresVpnService: Boolean = false,
-    val nameContainsVpn: Boolean = false,
     override val groupSelected: Boolean = java || native || appHiding || ports,
 ) : TargetEntry {
     override val anySelected get() = java || native || appHiding || ports
@@ -134,17 +131,17 @@ internal fun AppPickerScreen(
         helpPrefKey = "apps_unified",
         helpTitle = stringResource(R.string.apps_help_title),
         help = { targets -> AppsHelpContent(targets, onOpenHelp) },
-        merge = { apps, t, selfPkg ->
+        merge = { scan, t, selfPkg ->
+            val apps = scan.apps
             val nativeTargets = t.nativeTargets
             val observers = t.observerNames
             val sharedAppIdPackages = packagesSharingAppIds(t.packageUids)
-            val autoHideSignals = apps.map(AppSummary::toAutoHideSignal)
             val baseCanonical = t.canonicalConfig ?: buildCanonicalConfigFromTargetsSnapshot(t)
             val autoApplied =
                 applyAutoHiddenPackages(
                     config = baseCanonical,
                     selfPkg = selfPkg,
-                    signals = autoHideSignals,
+                    scan = scan.autoHide,
                 )
             MergeResult(
                 apps
@@ -167,8 +164,6 @@ internal fun AppPickerScreen(
                             appHiding = app.packageName in observers,
                             ports = app.packageName in t.portsObservers,
                             portPolicy = canonicalApp?.takeIf { it.ports }?.portPolicy,
-                            declaresVpnService = app.declaresVpnService,
-                            nameContainsVpn = app.nameContainsVpn,
                         )
                     },
                 resaveNeeded = autoApplied != baseCanonical,
@@ -177,14 +172,14 @@ internal fun AppPickerScreen(
         countText = { entries, res ->
             res.getString(R.string.selected_count, entries.count { it.anySelected })
         },
-        buildConfig = { entries, snapshot, selfPkg, partial ->
+        buildConfig = { entries, snapshot, selfPkg, scan ->
             buildCanonicalConfigForAppPickerSave(
                 snapshot.canonicalConfig?.debug ?: false,
                 selfPkg,
                 entries.map(AppEntry::toRoleSelection),
                 snapshot,
-                entries.map(AppEntry::toAutoHideSignal),
-                partial,
+                scan.signals,
+                scan.partial,
             )
         },
         preserveGroup = { next, old -> next.copy(groupSelected = old.groupSelected) },
@@ -195,7 +190,7 @@ internal fun AppPickerScreen(
         AppRow(
             app = app,
             userNames = userNames,
-            anyNativeInstalled = targets.anyNativeInstalled,
+            anyNativeInstalled = targets.nativeAvailable,
             nativeBackendId = targets.displayNativeBackendId,
             nativeHookFamily = nativeHookFamily,
             filesystemHidingEnabled =
@@ -204,7 +199,6 @@ internal fun AppPickerScreen(
                         ?.settings
                         ?.optionalFeatures
                         .orEmpty(),
-            portsInstalled = targets.portsModuleInstalled,
             onToggle = { layer ->
                 onChange(
                     when (layer) {
@@ -325,19 +319,6 @@ private fun HelpInfoBlock(
     }
 }
 
-/**
- * Build the single root command that persists every role at once. The canonical
- * JSON is the single persistent source of truth. Native backends are updated by
- * running the installed activator; LSPosed reads the JSON directly; the ports
- * activator derives its observer set from the same JSON.
- */
-private fun AppEntry.toAutoHideSignal(): AppAutoHideSignal =
-    AppAutoHideSignal(
-        packageName = packageName,
-        declaresVpnService = declaresVpnService,
-        nameContainsVpn = nameContainsVpn,
-    )
-
 @Composable
 private fun AppRow(
     app: AppEntry,
@@ -346,7 +327,6 @@ private fun AppRow(
     nativeBackendId: NativeBackendId?,
     nativeHookFamily: NativeHookFamily,
     filesystemHidingEnabled: Boolean,
-    portsInstalled: Boolean,
     onToggle: (Layer) -> Unit,
     onJavaHooksChange: (List<String>?) -> Unit,
     onNativeHooksChange: (List<String>?) -> Unit,
@@ -405,21 +385,20 @@ private fun AppRow(
         ) {
             onToggle(Layer.APP_HIDING)
         }
-        if (portsInstalled) {
-            HookTargetChip(
-                label =
-                    roleLabel(
-                        compact = stringResource(R.string.chip_ports),
-                        full = stringResource(R.string.chip_ports_full),
-                        partial = app.ports && app.portPolicy != null,
-                        fullLabels = fullRoleLabels,
-                    ),
-                enabled = app.ports,
-                onToggle = { onToggle(Layer.PORTS) },
-                onConfigure = { portsDialogOpen = true },
-                contentDescription = stringResource(R.string.ports_policy_title),
-            )
-        }
+        // Ports is a core feature: always available.
+        HookTargetChip(
+            label =
+                roleLabel(
+                    compact = stringResource(R.string.chip_ports),
+                    full = stringResource(R.string.chip_ports_full),
+                    partial = app.ports && app.portPolicy != null,
+                    fullLabels = fullRoleLabels,
+                ),
+            enabled = app.ports,
+            onToggle = { onToggle(Layer.PORTS) },
+            onConfigure = { portsDialogOpen = true },
+            contentDescription = stringResource(R.string.ports_policy_title),
+        )
     }
 
     if (javaHookDialogOpen) {

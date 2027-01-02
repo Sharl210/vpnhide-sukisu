@@ -6,6 +6,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private fun RootSnapshot.withPublication(): RootSnapshot =
+    joinRootSnapshot(
+        sections,
+        CoreSessionUpdate(
+            CoreStateView(
+                1,
+                1,
+                parseCanonicalConfig(
+                    sections["canonical_config"].orEmpty(),
+                )?.let(RootCanonicalRead::Available) ?: RootCanonicalRead.Missing,
+                emptyList(),
+            ),
+            current = true,
+        ),
+    )
+
 class TargetsCacheTest {
     @Test
     fun `targets snapshot derives roles and observer UIDs from canonical config`() {
@@ -15,7 +31,7 @@ class TargetsCacheTest {
                     mapOf(
                         "kmod_module_dir" to "1",
                         "zygisk_module_dir" to "0",
-                        "ports_prop" to "version=1.2.3",
+                        "core_prop" to "version=1.2.3",
                         "canonical_config" to
                             """
                             {
@@ -39,11 +55,8 @@ class TargetsCacheTest {
                     ),
             )
 
-        val targets = parseTargetsSnapshot(rootSnapshot)
+        val targets = parseTargetsSnapshot(rootSnapshot.withPublication())
 
-        assertTrue(targets.kmodModuleInstalled)
-        assertFalse(targets.zygiskModuleInstalled)
-        assertTrue(targets.portsModuleInstalled)
         assertEquals(setOf("dev.okhsunrog.vpnhide", "com.bank.app", "com.chat.app"), targets.nativeTargets)
         assertEquals(setOf("system"), targets.lsposedTargets)
         assertEquals(setOf("com.hidden.one", "com.hidden.two"), targets.hiddenPkgs)
@@ -84,7 +97,7 @@ class TargetsCacheTest {
                     ),
             )
 
-        val targets = parseTargetsSnapshot(rootSnapshot)
+        val targets = parseTargetsSnapshot(rootSnapshot.withPublication())
 
         assertEquals(setOf("com.invisible", "com.known"), targets.observerNames)
         // Its UID is genuinely unknown, so it contributes none — that is a
@@ -101,7 +114,7 @@ class TargetsCacheTest {
                         "kmod_module_dir" to "1",
                         "zygisk_module_dir" to "1",
                         "kpm_module_dir" to "0",
-                        "ports_prop" to "version=1.2.3",
+                        "core_prop" to "version=1.2.3",
                         "canonical_config" to
                             """
                             {
@@ -119,7 +132,7 @@ class TargetsCacheTest {
                     ),
             )
 
-        val targets = parseTargetsSnapshot(rootSnapshot)
+        val targets = parseTargetsSnapshot(rootSnapshot.withPublication())
 
         assertEquals(setOf("com.java"), targets.lsposedTargets)
         assertEquals(
@@ -136,13 +149,13 @@ class TargetsCacheTest {
     }
 
     @Test
-    fun `targets snapshot reports active zygisk only for current boot heartbeat`() {
+    fun `targets snapshot consumes accepted observed backend instead of stale heartbeat text`() {
         val sections =
             mapOf(
                 "kmod_module_dir" to "0",
                 "zygisk_module_dir" to "1",
                 "kpm_module_dir" to "0",
-                "ports_prop" to "",
+                "core_prop" to "",
                 "canonical_config" to "",
                 "superkey_saved" to "0",
                 "pm_packages" to "",
@@ -152,16 +165,26 @@ class TargetsCacheTest {
                 "proc_exists" to "0",
                 "current_boot_id" to "boot-1",
                 "zygisk_status" to "boot_id=boot-1",
-                "kpm_load_status" to "",
             )
 
+        val publication =
+            CoreSessionUpdate(
+                CoreStateView(
+                    1,
+                    1,
+                    RootCanonicalRead.Missing,
+                    emptyList(),
+                    nativeStatus = sampleNativeStatus(selected = NativeBackendId.Zygisk).model,
+                ),
+                true,
+            )
         assertEquals(
             NativeBackendId.Zygisk,
-            parseTargetsSnapshot(RootSnapshot(sections)).activeNativeBackendId,
+            parseTargetsSnapshot(joinRootSnapshot(sections + ("zygisk_status" to "boot_id=old"), publication)).activeNativeBackendId,
         )
         assertEquals(
             null,
-            parseTargetsSnapshot(RootSnapshot(sections + ("zygisk_status" to "boot_id=old"))).activeNativeBackendId,
+            parseTargetsSnapshot(joinRootSnapshot(sections, publication.copy(current = false))).activeNativeBackendId,
         )
     }
 }

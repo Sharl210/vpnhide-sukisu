@@ -1,7 +1,9 @@
-* text=auto eol=lf
-*.png binary
-*.jpg binary
-*.zip binary
-*.kpm binary
-*.ko binary
-*.apk binary
+# Changelog fragments live one-per-file under changelog.d/ so concurrent
+# PRs don't collide on a shared changelog file. Filenames end in a
+# random 4-char hex suffix, so probability of collision is ~1/65536
+# even per pair of identical slugs — `union` is belt-and-suspenders for
+# the astronomically rare filename clash.
+changelog.d/*.md merge=union
+# Patch context/removal lines retain upstream whitespace for exact application.
+provisioning/kpatch-next/patches/*.patch whitespace=-blank-at-eol
+kmod/test/vendor/*.patch whitespace=-blank-at-eol,-space-before-tab

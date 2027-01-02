@@ -3,8 +3,7 @@ package dev.okhsunrog.vpnhide
 import android.content.Context
 import dev.okhsunrog.vpnhide.debug.StateContentOptions
 import dev.okhsunrog.vpnhide.debug.VpnHideState
-import dev.okhsunrog.vpnhide.diagnostics.verdict
-import dev.okhsunrog.vpnhide.settings.removeConfiguredPackages
+import dev.okhsunrog.vpnhide.diagnostics.DiagnosticsCache
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -21,11 +20,47 @@ import kotlinx.serialization.json.putJsonObject
 internal object AgentControlDispatcher {
     private val functions: List<BridgeFunction> =
         listOf(
+            function<EmptyArgs, List<AgentUiScenarioSpec>>(
+                name = "listUiScenarios",
+                description = "List isolated UI scenarios using production components. Requires the foreground app; no root writes.",
+                inputSchema = schema(),
+            ) { _, _ -> agentUiScenarioCatalog },
+            function<AgentUiStartArgs, AgentUiState>(
+                name = "startUiScenario",
+                description =
+                    "Start a listed UI scenario; returns sessionId. getUiScenario reports composition. " +
+                        "Real config and getState remain unchanged.",
+                inputSchema = schema(required("scenario", stringSchema()), optional("destination", stringSchema())),
+            ) { _, args -> agentUiSession.start(args) },
+            function<EmptyArgs, AgentUiState>(
+                name = "getUiScenario",
+                description =
+                    "Read preview session, help location, composed revision and intercepted actions. " +
+                        "Separate from real device getState.",
+                inputSchema = schema(),
+            ) { _, _ -> agentUiSession.state.value },
+            function<AgentUiNavigationArgs, AgentUiState>(
+                name = "navigateUiScenario",
+                description =
+                    "Open preview help: article-id#localized-anchor or omit for contents. " +
+                        "Repeated destinations restart scrolling and highlight.",
+                inputSchema = schema(required("sessionId", integerSchema()), optional("destination", stringSchema())),
+            ) { _, args -> agentUiSession.navigate(args) },
+            function<AgentUiSessionArgs, AgentUiState>(
+                name = "backUiScenario",
+                description = "Return from preview help to its scenario; on the scenario itself, exit. Stale session IDs are rejected.",
+                inputSchema = schema(required("sessionId", integerSchema())),
+            ) { _, args -> agentUiSession.back(args.sessionId) },
+            function<AgentUiSessionArgs, AgentUiState>(
+                name = "stopUiScenario",
+                description = "Exit the preview and reveal the real app with its existing navigation and drafts.",
+                inputSchema = schema(required("sessionId", integerSchema())),
+            ) { _, args -> agentUiSession.stop(args.sessionId) },
             function<GetStateArgs, VpnHideState>(
                 name = "getState",
                 description =
                     "The one canonical read for debugging: live dashboard (hero/messages) + the full " +
-                        "diagnostics report (gate, per-layer verdict, per-check outcome + root ground truth) + " +
+                        "retained Core diagnostic evidence (required/proven/leaked/unverified checks and controls) + " +
                         "per-module liveness + rootShell self-diagnosis + the canonical config + a hook-counter " +
                         "snapshot. forensics=true also embeds dmesg, boot logcat, lsposed config, the hook report " +
                         "and every raw shell section. appList=true additionally keeps the installed-app / profile " +
@@ -42,6 +77,14 @@ internal object AgentControlDispatcher {
                     args.refresh,
                     StateContentOptions(forensics = args.forensics == true, appList = args.appList == true),
                 )
+            },
+            function<EmptyArgs, AgentMutationResult>(
+                name = "retryDiagnostics",
+                description = "Queue the regular diagnostic Retry. getState returns Core's accepted run and assessment.",
+                inputSchema = schema(),
+            ) { context, _ ->
+                DiagnosticsCache.retry(context)
+                AgentMutationResult(ok = true, message = "Diagnostic retry requested")
             },
             function<EmptyArgs, AgentDebugZipExport>(
                 name = "exportKernelImages",
@@ -182,7 +225,7 @@ internal object AgentControlDispatcher {
             },
             function<PackageNamesArgs, AgentMutationResult>(
                 name = "removeConfiguredPackages",
-                description = "Remove stale configured packages from canonical config.",
+                description = "Forget all settings for the named packages, including roles and auto-hide exclusions.",
                 inputSchema = schema(required("packageNames", stringArraySchema())),
             ) { context, args ->
                 AgentControl.removeConfiguredPackages(context, args.packageNames)

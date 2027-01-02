@@ -22,7 +22,7 @@
 //! * If anything fails inside a hook, we fall back to calling the
 //!   original. Panicking would abort the entire process.
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::ffi::{CStr, c_int, c_void};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use core::{mem, ptr, slice};
@@ -50,12 +50,7 @@ fn proc_net_open_enabled() -> bool {
     ACTIVE_HOOKMASK.load(Ordering::Acquire) & Hook::ZygiskOpenat.bit() != 0
 }
 
-/// `struct ifconf` from `<net/if.h>`. Not exported by the `libc` crate.
-#[repr(C)]
-struct ifconf {
-    ifc_len: c_int,
-    ifc_req: *mut ifreq,
-}
+mod ifconf;
 
 // Thread-local guard: set by hooked_getifaddrs before calling the real
 // getifaddrs, cleared after. While set, hooked_ioctl passes through
@@ -65,16 +60,18 @@ struct ifconf {
 // and harmful (returning ENODEV breaks libc's ifaddrs list construction,
 // causing errors like `ioctl(SIOCGIFFLAGS) for "tun0" failed in ifaddrs`
 // and corrupting NFC/HCE payment flows).
-thread_local! {
-    static IN_GETIFADDRS: Cell<bool> = const { Cell::new(false) };
 
-    /// Reusable contiguous view for scatter/gather netlink recvmsg payloads.
-    /// Most callers use one iovec and stay on the allocation-free fast path;
-    /// split payloads borrow this buffer only long enough to gather, filter,
-    /// and scatter the compacted bytes back.
-    #[allow(clippy::missing_const_for_thread_local)]
-    static NETLINK_IOV_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(65536));
+mod thread_state {
+    use core::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub(super) static IN_GETIFADDRS: Cell<bool> = const { Cell::new(false) };
+
+        /// Reusable view for gathering, filtering and scattering split netlink payloads.
+        pub(super) static NETLINK_IOV_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(65536));
+    }
 }
+use thread_state::{IN_GETIFADDRS, NETLINK_IOV_BUF};
 
 /// Run one libc operation without letting the ioctl hook filter nested calls.
 /// Preserve the previous value so nested guarded operations remain correct.
@@ -562,8 +559,7 @@ pub unsafe extern "C" fn hooked_setsockopt(
 ///
 /// * `SIOCGIFNAME` — translates index to name. If the result is a VPN
 ///   name, returns ENODEV.
-/// * `SIOCGIFCONF` — enumerates all interfaces. VPN entries are compacted
-///   out of the returned array.
+/// * `SIOCGIFCONF` — reports the size and contents of the visible IPv4 list.
 /// * All other `SIOCGIF*` (FLAGS, MTU, INDEX, HWADDR, ADDR, etc.) — the
 ///   app provides an interface name in `ifr_name`. If it's a VPN name,
 ///   we short-circuit with ENODEV before calling the real ioctl.
@@ -589,14 +585,9 @@ pub unsafe extern "C" fn hooked_ioctl(
         return unsafe { real(fd, request, arg) };
     }
 
-    // SIOCGIFCONF — enumerate all interfaces. Call through, then compact
-    // the returned ifreq array, removing VPN entries.
+    // Internal size and list reads must use the same socket and trampoline.
     if request == SIOCGIFCONF as libc::c_ulong {
-        let ret = unsafe { real(fd, request, arg) };
-        if ret == 0 && !arg.is_null() {
-            unsafe { filter_ifconf(arg as *mut ifconf) };
-        }
-        return ret;
+        return unsafe { ifconf::query(arg.cast(), |p| real(fd, request, p.cast())) };
     }
 
     // SIOCGIFNAME — the app has an index and wants a name. Call through,
@@ -653,111 +644,6 @@ fn is_siocgif(request: libc::c_ulong) -> bool {
     #[allow(clippy::unnecessary_cast)]
     let request = request as u32;
     (0x8910..=0x8970).contains(&request)
-}
-
-/// Walk the `ifreq[]` array inside an `ifconf`, shift non-VPN entries forward,
-/// clear the removed part of the kernel-written range, and adjust `ifc_len`.
-///
-/// # Safety
-///
-/// `ifc` must point to a valid, caller-owned `struct ifconf` whose
-/// `ifc_req` buffer has been filled by a successful `SIOCGIFCONF` ioctl.
-unsafe fn filter_ifconf(ifc: *mut ifconf) {
-    let ifc = unsafe { &mut *ifc };
-    if ifc.ifc_req.is_null() || ifc.ifc_len <= 0 {
-        return;
-    }
-
-    let entry_size = mem::size_of::<ifreq>() as c_int;
-    let n = ifc.ifc_len / entry_size;
-    let mut dst = 0i32;
-
-    for i in 0..n {
-        let entry = unsafe { &*ifc.ifc_req.offset(i as isize) };
-        let name_bytes = unsafe {
-            slice::from_raw_parts(entry.ifr_name.as_ptr().cast::<u8>(), entry.ifr_name.len())
-        };
-        if is_vpn_iface_bytes(name_bytes) {
-            continue;
-        }
-        if dst != i {
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    ifc.ifc_req.offset(i as isize),
-                    ifc.ifc_req.offset(dst as isize),
-                    1,
-                );
-            }
-        }
-        dst += 1;
-    }
-
-    if dst != n {
-        // A caller can inspect its buffer past the shortened ifc_len. Erase
-        // only slots returned by the kernel and removed by compaction.
-        unsafe {
-            ptr::write_bytes(ifc.ifc_req.offset(dst as isize), 0, (n - dst) as usize);
-        }
-    }
-
-    ifc.ifc_len = dst * entry_size;
-}
-
-#[cfg(test)]
-mod ifconf_tests {
-    use super::{filter_ifconf, ifconf};
-
-    fn named_ifreq(name: &[u8]) -> libc::ifreq {
-        assert!(name.len() < libc::IFNAMSIZ);
-        let mut entry = unsafe { core::mem::zeroed::<libc::ifreq>() };
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                name.as_ptr(),
-                entry.ifr_name.as_mut_ptr().cast::<u8>(),
-                name.len(),
-            );
-        }
-        entry
-    }
-
-    fn name(entry: &libc::ifreq) -> &[u8] {
-        let bytes = unsafe {
-            core::slice::from_raw_parts(entry.ifr_name.as_ptr().cast::<u8>(), entry.ifr_name.len())
-        };
-        &bytes[..bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len())]
-    }
-
-    #[test]
-    fn compaction_clears_only_the_removed_kernel_output() {
-        let mut entries = [
-            named_ifreq(b"eth0"),
-            named_ifreq(b"tun0"),
-            named_ifreq(b"wlan0"),
-            named_ifreq(b"caller-owned"),
-        ];
-        let entry_size = core::mem::size_of::<libc::ifreq>();
-        let mut conf = ifconf {
-            ifc_len: (3 * entry_size) as libc::c_int,
-            ifc_req: entries.as_mut_ptr(),
-        };
-
-        unsafe { filter_ifconf(&mut conf) };
-
-        assert_eq!(conf.ifc_len, (2 * entry_size) as libc::c_int);
-        assert_eq!(name(&entries[0]), b"eth0");
-        assert_eq!(name(&entries[1]), b"wlan0");
-        assert!(
-            unsafe {
-                core::slice::from_raw_parts(
-                    (&entries[2] as *const libc::ifreq).cast::<u8>(),
-                    entry_size,
-                )
-            }
-            .iter()
-            .all(|b| *b == 0)
-        );
-        assert_eq!(name(&entries[3]), b"caller-owned");
-    }
 }
 
 // ============================================================================
@@ -1295,11 +1181,16 @@ pub unsafe extern "C" fn hooked_recvmsg(fd: c_int, msg: *mut libc::msghdr, flags
     }
 
     let hdr = unsafe { &*msg };
-    if hdr.msg_iovlen == 0 || hdr.msg_iov.is_null() {
+    // Bionic/glibc expose size_t here; musl exposes a signed int. Reject a
+    // negative count before touching caller descriptors instead of casting it.
+    let Some(iovlen) = checked_iovec_count(hdr.msg_iovlen) else {
+        return ret;
+    };
+    if iovlen == 0 || hdr.msg_iov.is_null() {
         return ret;
     }
 
-    if hdr.msg_iovlen == 1 {
+    if iovlen == 1 {
         let iov = unsafe { &*hdr.msg_iov };
         if iov.iov_base.is_null() {
             return ret;
@@ -1312,8 +1203,7 @@ pub unsafe extern "C" fn hooked_recvmsg(fd: c_int, msg: *mut libc::msghdr, flags
     if !is_netlink_fd(fd) || IN_GETIFADDRS.with(|guard| guard.get()) {
         return ret;
     }
-    let Some(in_iovecs) = (unsafe { iovec_payload_len(hdr.msg_iov, hdr.msg_iovlen, ret as usize) })
-    else {
+    let Some(in_iovecs) = (unsafe { iovec_payload_len(hdr.msg_iov, iovlen, ret as usize) }) else {
         return ret;
     };
     if in_iovecs < 16 {
@@ -1330,18 +1220,18 @@ pub unsafe extern "C" fn hooked_recvmsg(fd: c_int, msg: *mut libc::msghdr, flags
             return ret;
         };
         let Some(filtered) = (unsafe {
-            rewrite_iovec_payload(
-                hdr.msg_iov,
-                hdr.msg_iovlen,
-                in_iovecs,
-                &mut scratch,
-                |data| filter_netlink_dump(data, &indices[..n], vpn_uid),
-            )
+            rewrite_iovec_payload(hdr.msg_iov, iovlen, in_iovecs, &mut scratch, |data| {
+                filter_netlink_dump(data, &indices[..n], vpn_uid)
+            })
         }) else {
             return ret;
         };
         ret - (in_iovecs - filtered) as isize
     })
+}
+
+fn checked_iovec_count(value: impl TryInto<usize>) -> Option<usize> {
+    value.try_into().ok()
 }
 
 /// Number of bytes actually copied into an iovec array by a successful
@@ -1886,8 +1776,16 @@ mod setsockopt_tests {
 
 #[cfg(test)]
 mod iovec_tests {
-    use super::{iovec_payload_len, rewrite_iovec_payload};
+    use super::{checked_iovec_count, iovec_payload_len, rewrite_iovec_payload};
     use crate::filter::{RTM_NEWLINK, filter_netlink_dump};
+
+    #[test]
+    fn libc_iovec_count_accepts_native_size_and_refuses_negative_signed_lengths() {
+        assert_eq!(checked_iovec_count(3usize), Some(3));
+        assert_eq!(checked_iovec_count(3i32), Some(3));
+        assert_eq!(checked_iovec_count(0i32), Some(0));
+        assert_eq!(checked_iovec_count(-1i32), None);
+    }
 
     fn make_nlmsg(if_index: u32) -> Vec<u8> {
         let mut msg = Vec::new();

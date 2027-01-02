@@ -5,9 +5,13 @@ Hooks `writeToParcel()` in `system_server` to strip VPN data before Binder seria
 > **Just using the app?** See **[First install](../docs/help/en/first-install.md)** and **[Set up hiding](../docs/help/en/configure-hiding.md)** (or the in-app **Help & guide**) for enabling the module, the LSPosed scope, and picking targets. This README is for building and understanding the module.
 
 The APK also serves as the **target management UI** for the entire vpnhide project.
-It owns the canonical config at `/data/system/vpnhide_config.json`, then runs the
-installed activators for the native and ports modules. LSPosed itself reads the
-same JSON directly from `system_server`.
+It edits the canonical config at `/data/system/vpnhide_config.json` through the
+**VPN Hide Core** module (`vpnhide-core.zip`, required): the app connects to
+core's socket (`core-ffi`, UniFFI) and core writes the file and delivers it to the
+native backend and Ports. Runtime reads use Core's typed diagnostic probes.
+[Installing Core](../docs/core-maintenance.md#installation-from-the-apk) defaults
+to confirmation in the root manager. Only the optional direct method uses `su`. LSPosed itself reads the same JSON directly
+from `system_server`.
 
 Zero presence in the target app's process -- only "System Framework" is needed in the LSPosed scope.
 
@@ -54,11 +58,11 @@ The APK includes a Compose UI for managing target apps across all vpnhide module
   - **Native** — the active native backend (kmod, KPM, or Zygisk)
   - **Apps** — PackageManager observer mode
   - **Ports** — localhost-port blocking observer
-- Save writes the canonical JSON via `su`, runs the active native module's
-  activator (installed under `vpnhide_kmod`, `vpnhide_kpm`, or `vpnhide_zygisk`),
-  and runs the ports activator if present. The LSPosed hook reloads the JSON itself.
+- Save submits the edit to core, which writes the canonical JSON and delivers it
+  to the one native backend selected this boot (kmod, KPM, built-in or Zygisk)
+  and to Ports. The LSPosed hook reloads the JSON itself.
 
-Works on KernelSU, Magisk, and any other root solution.
+Works on KernelSU, Magisk and APatch (the root manager runs the core module).
 
 ## Install
 
@@ -73,7 +77,7 @@ Works on KernelSU, Magisk, and any other root solution.
 
 For apps with aggressive anti-tamper SDKs, full VPN hiding requires covering both native and Java API paths without any hooks in the target app's process:
 
-- **[kmod](../kmod/)** and **[KPM](../kmod/kpm/)** cover native paths at the kernel level: `ioctl`, `getifaddrs`/netlink, routes, and `/proc/net/route`.
+- **[kmod](../kmod)** and **[KPM](../kmod/kpm)** cover native paths at the kernel level: `ioctl`, `getifaddrs`/netlink, routes, and `/proc/net/route`.
 - **This module** covers Java APIs: `NetworkCapabilities`, `NetworkInfo`, `LinkProperties` via `writeToParcel()` in `system_server`.
 
 Together they provide complete VPN hiding with zero footprint in the target process.
@@ -102,7 +106,7 @@ for Studio/debugger work. That variant can be much larger and may make the first
 launch after updating the Xposed module slow enough to hit Android's process
 start timeout.
 
-The build cross-compiles the app-native crates under `crates/` for `aarch64-linux-android` and `armeabi-v7a` via cargo-ndk, bundling `libvpnhide_checks.so` into the APK's `jniLibs/` and the root-exec'able `vhhelper` binary as an asset. This is driven by the `buildAppNative` Gradle `Exec` task in `app/build.gradle.kts` (wired into `preBuild`) — no manual `cargo` invocation needed, and no codegen: the whole native surface is one JSON-returning JNI function parsed by `NativeProbe`. See [../docs/development.md](../docs/development.md#prerequisites) for the full prereq list.
+The build cross-compiles the app-native crates under `crates/` for `aarch64-linux-android` and `armeabi-v7a` via cargo-ndk, bundling the core-ffi client `libvpnhide_core_ffi.so` into the APK's `jniLibs/`. This is driven by the `buildAppNative` Gradle `Exec` task in `app/build.gradle.kts` (wired into `preBuild`) — no manual `cargo` invocation needed, and the core-ffi Kotlin bindings are generated at build time from the crate. See [../docs/development.md](../docs/development.md#prerequisites) for the full prereq list.
 
 ## License
 

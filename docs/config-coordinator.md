@@ -1,213 +1,149 @@
-# Config coordinator implementation
+# App configuration intents
 
-Status: connected to the running app. `CanonicalConfigRepository` now owns one
-process-lived coordinator and root runner. Settings, both app editors, startup,
-legacy cleanup, import/reset, capture logging and bridge mutations use this lane.
-The previous mutex/full-snapshot write API and direct activation bypasses are gone.
+> Direct Saves and policy reconciliation share typed delivery results. See [0006](rfcs/0006-core-state.md).
 
-This implements the configuration portion of the [transition contract](notes/app-state-transitions.md)
-through the [root transport](root-mutation-transport.md). Observation generations
-are now connected through the [observation coordinator](observation-coordinator.md).
-Diagnostic runs and capture reservation/packaging remain separate migration work.
+Current 2.0 contract. [Core architecture](core-architecture.md) describes the
+privileged owner; this document covers app-local intent, drafts and feedback.
 
-## Ownership and effects
+## Ownership
 
-`ConfigCoordinator` takes a scope that its production owner must retain for the
-process lifetime, a `ConfigCoordinatorIo`, and callbacks for confirmed config and
-observation refresh. It owns one event channel, the existing config reducer,
-private effect inputs and one completion per accepted operation. Its public flow
-is read-only and includes confirmed config, pending toggle intent, active/queued
-operation IDs, availability, active logging tokens and phase results. A separately
-retained recovery result lets an editor acknowledge its own earlier unknown save
-even when a later operation has already replaced the latest result.
+`CanonicalConfigRepository` owns one process-lived `ConfigCoordinator`: its
+intent queue, pending toggles, registered drafts and one completion per app action.
+It observes the shared typed `CoreSession` publication. Core owns durable commands,
+phase plans, receipts and restart recovery. The old `CoreConfigIo`,
+`ConfigCoordinatorIo`, app phase executor and recovery reducer are removed.
 
-- Event handling publishes state before dispatching the next identified effect.
-  Effects run on IO workers outside the actor. The operation lane stays occupied
-  across persistence, coupled commands, native/ports activation and reconciliation.
-- A cancelled waiter stops awaiting its result; it does not cancel the accepted
-  operation or its root process. Initializers join actor-owned waiters, and later
-  initialization calls return current availability without resetting a session.
-- A fresh canonical read happens when each queued request reaches preparation.
-  The actor never accepts a screen snapshot as authoritative confirmed state.
-- Confirmed persistence publishes the candidate immediately. Activation failure
-  keeps that value and reports the failing phase; unattempted phases remain
-  explicit. Observation refresh cannot delay the result or the next operation.
-- Each matching phase completion/recovery synchronously invalidates the root
-  observation before publishing phase evidence or resolving callers. Registered
-  dependents advance their own generations immediately. A conflated worker awaits
-  the shared root reload independently of mutations; it no longer loops through
-  and refreshes each derived cache. Its failures cannot kill the mutation actor.
-- Unknown effects trigger the existing initial readback and one repeat. Continued
-  uncertainty delivers an immutable unknown result, rejects queued handles, and
-  holds mutation admission. Manual readback can release the hold without changing
-  the already-delivered result or replaying remaining phases.
+A cancelled waiter detaches without cancelling the action. Activity recreation
+keeps the process queue. Local preferences remain in DataStore; app-context
+measurements have their own owner.
 
-## Fresh edits and conflict boundaries
+## Typed edits and drafts
 
-`CanonicalEditData.kt` defines toggle, settings-set, app-role, explicit app-delete
-and whole-config replacement edits. Java plus its hook selection, native plus its
-overrides, and ports plus its policy each form one field domain. Payload lists,
-sets and nested config collections are detached when constructing an operation.
-Private coupled command strings do not appear in its `toString` or public state.
+Screens submit field intent or a pure transform. Preparation reads fresh core
+state, derives the write set and protects overlapping registered drafts.
+`canonicalEdits` preserves unrelated roles and settings. `RemoveApp` has a broader
+write set than removing a role. Explicit import uses `Replace`; ordinary edits
+become an atomic flat `Batch`.
 
-`canonicalEdits(editorBase, desired)` preserves unrelated changes to a fresh
-config. Removing an app from an editor snapshot becomes removal of the roles the
-editor changed; it does not erase a different role another operation has since
-added. A deliberate `RemoveApp` has an explicitly broader write set.
+The coordinator keeps its local UI action ID. Ordinary batches use `saveFields`
+with the current worker epoch and base config revision. The APK maps each
+request to [fields, reconciliation or specialized work](../lsposed/app/src/main/kotlin/dev/okhsunrog/vpnhide/CoreWrite.kt).
+Repair and managed target preparation call `reconcilePolicy` first. Only
+specialized commands allocate a durable Core operation ID. The client may
+take that path after a direct request only on an explicit
+`RecoveryRequired` reply from Core. It must not infer the decision from
+a local snapshot, timeout or transport failure.
+Core merges unrelated changes against fresh state and refuses stale overlapping
+fields. Kotlin never sends a screen snapshot as an ordinary full replacement.
+The pure reducer, field diff/write paths and candidate validation live in
+`core-rpc::config_edit`. Local generated UniFFI calls use that implementation for
+draft preparation; Kotlin only maps UI records and retains draft/intent state.
+Explicit same-value writes remain intent even when the field diff is empty.
+These calls perform no socket IO or effects. Core repeats validation and capacity
+admission against its fresh state before persistence.
 
-Internal pure transforms can derive additional fields from the fresh config.
-Preparation unions their actual diff with the declared intent fields before the
-conflict check. Explicit same-value setters keep their intent fields: a bridge
-request cannot evade an existing UI draft conflict simply because the current
-value already matches its argument. Whole replacement and system reconciliation
-also protect registered UI fields. Self-target and auto-hide policies run on the
-fresh prepared config. Imports explicitly replace all domains; manual hidden-app
-selection declares only its hidden fields, allowing unrelated role drafts.
+Role-set reconstruction, picker Save projection and manual/automatic hidden-set
+reconciliation live in `core-rpc::config_selection`. Android supplies package
+signals and scan completeness; local FFI returns the candidate without a root
+request. Missing rows retain independent roles and overrides. A partial scan
+retains unseen auto-hidden members; observed packages are recomputed against the
+current rules. Re-enabling a role resets stale hook overrides, while roles that
+stay enabled retain their overrides. These projections preserve `debugSwitch`
+independently of effective capture logging.
 
-The pre-dispatch guard rejects an overlapping operation as a whole. A draft that
-arrives after dispatch is retained; the result reports the conflict together with
-actual phase outcomes. Draft registration before initialization and across an
-explicit initialization retry is retained. Activity-owned `CanonicalEditorViewModel`
-instances retain field drafts through recreation and overlays without persisting
-them across process death. Confirmation removes only submitted revisions. A new
-edit made while saving, including a return to the old confirmed value, survives
-the old acknowledgement. Discard advances the revision to prevent accidental reuse.
+The **Unavailable apps** dialog and `removeConfiguredPackages` share
+`forgetAppSettings`. The dialog keeps only a temporary set of package names
+and submits one batch on confirmation. The shared Rust reducer for
+`RemoveApp` removes the package from `apps`, `autoHiddenPackages` and
+`autoHideExcludedPackages`. Its write paths include each affected set
+member. Updating a single role never implies this action. See
+[Forget settings](rfcs/0006-core-state.md#forget-settings--28-december-2026).
 
-Preparation verifies serialization/readback equality and validates each planned
-command's transport framing before persistence can begin. Invalid or oversized
-commands yield `ValidationFailed`, not a partial write. No-op operations execute
-no root phase; explicit activation repair or a coupled command can run without
-rewriting unchanged JSON. Bootstrap is explicit and only accepts a missing
-canonical file, never an invalid or unavailable one.
+Ports rules, preset materialization and agent policy intents share
+`core-rpc::port_policy`. The disk codec uses the same checked range parser and
+normalizer; UI/agent adapters call it through local typed FFI. Normalization
+removes only exact duplicates, preserving equal TCP/UDP ranges. Preset identifiers
+in stored config do not regenerate or replace its explicit rules. All/Preset
+agent intents ignore unrelated custom-rule arguments as before. These previews
+perform no RPC or effects; the writer independently rejects invalid candidates.
+The editor retains its text drafts, formatting and confirmation UI.
 
-## Root adapter and adoption
+Editor ViewModels retain drafts through recreation. Acknowledgement removes only
+submitted revisions, preserving typing during Save. A draft registered after
+dispatch remains visible and is reported as an overlapping UI edit; it cannot
+cancel accepted root work.
 
-`ConfigRootIo` retains one client, session and monotonically advancing command
-sequence. Its factory must capture one retained `RootProcessRunner` when wired to
-`prepareRootMutationTransport`; replacing the runner during retries would defeat
-its bound on outstanding processes/pipe owners.
+## Results and uncertainty
 
-Initialization distinguishes Open, Missing, Invalid, Unavailable and Paused. A
-same-boot Running predecessor stays paused; pausing never deletes metadata or
-launches application config effects. A lane never opened in this boot (fresh
-install, or the first start after updating from a build without this transport)
-is adopted directly: commands issued before the transport existed are untracked
-writers in the same class as module boot scripts and manual activator runs, their
-overlap with the first new-session command is bounded by one activator run
-(hundreds of milliseconds) and idempotent, so demanding a reboot for that case was
-removed. Initialization uses the helper's `adopt` verb: one privileged round trip
-that inspects and opens under the helper's lock, with this policy mirrored in the
-helper so a rejected adoption still returns the receipt the mode is decided from
-(`inspect` + `open` were two round trips on every cold start).
+The failure snackbar and the blocked-settings dialog use the current
+`canRepair` from Core. An apply failure alone cannot offer Repair. A changed
+permission replaces the notice and each click checks the latest state.
+The writer independently rechecks admission before execution.
 
-Execution and recovery are associated with an operation ID and phase as well as
-the transport session/sequence. Recovery for another operation or phase cannot
-reuse an old receipt. Readback requires matching boot and session. A missing
-bootstrap file that remains missing after a proven terminal write is a known
-failure; it does not hold the lane indefinitely.
+[Completion](../lsposed/app/src/main/kotlin/dev/okhsunrog/vpnhide/ConfigOperationData.kt)
+distinguishes a direct reply, a command receipt and no reply. A direct reply
+names storage errors or carries `settingsChanged`, the current revision and any
+Native, IPv4 and IPv6 delivery results, including the error or restart scope.
+The flag describes the actual write on the writer. It stays false for
+unchanged settings and for Repair, even when policy had to be redelivered.
+The editor acknowledges confirmed settings. The bridge and automatic
+materialization use the explicit change flag. Only specialized commands
+produce a phase map. Component states are serialized at the JSON boundary.
+After losing a Save response, wait for the writer and read the latest state.
+Release the local hold after that read without clearing newer drafts or marking
+the lost result successful.
+SuperKey changes and import with optional legacy cleanup are durable Core
+commands. Secret values are not stored in the command journal.
 
-`native_target_cap` is retained as validated scalar evidence by the transport.
-The adapter emits its existing safe marker only for the matching native phase,
-so the current picker warning parser remains reusable. Raw shell output and
-secret command text remain absent from receipts and coordinator results.
+[Managed target preparation](../crates/core-daemon/src/server/self_target.rs)
+preserves configured choices. At boot a fresh installation or an existing
+user configuration uses the ordinary writer with delivery deferred to startup.
+No receipt is created. If a legacy source might contribute settings, Core
+requires a complete source-bound import and preserves the sources. The base
+revision fences a concurrent reset. APK startup uses the same Core path with
+broad draft protection and no replacement payload. A lost direct response
+uses writer readback. A lost legacy import response uses the operation ID.
 
-## Validation
+A lost **durable command** response is recovered by querying the same operation ID, even
+when publication advanced past its in-flight state before the app observed it.
+No automatic resubmission under a fresh ID is permitted. Unavailable readback does
+not turn uncertain dispatch into known failure. Core reports field Save eligibility
+separately from recovery. A Native hold need not block independent edits.
+Original Unknown receipts stay Unknown.
 
-Validation on 2026-09-15: 607 Kotlin tests passed (26 added in this stage), with
-no failures or skips. The Kotlin build, ktlint, detekt, CPD and Android lint passed.
-All 27 native Rust tests passed (3 added), as did host clippy and clippy for both
-ARM64 and ARMv7 Android targets. Both Android helper binaries were built. The
-updated device fixture script passed pinned Ruff checks.
+Credentials remain saveable after a known activation error or capacity refusal.
+Resetting appearance edits only the UI preference keys and resets the app
+language. **Reset hiding settings** builds the default configuration from a fresh
+read using the shared [Rust preview](../crates/core-ffi/src/migration.rs).
+The app submits one revision-checked replacement with the managed self-target
+and existing credential and logging preferences. Core reconciles Native and
+Ports as for import. Both rule reset and removal protect unsaved drafts.
 
-Coroutine tests use explicit channels/deferred gates for root dispatch and
-completion rather than timing sleeps. They cover fresh queued edits, joined
-initialization, cancelled waiters, optimistic versus confirmed state, persistence
-and secret/activation failures, no-op completion, draft conflicts before/after
-dispatch, bounded recovery, paused admission and refresh independence. Root-adapter
-tests check adoption, predecessor lifetime, session/phase identities, missing-file
-readback and capacity warning forwarding.
+[Full removal](core-module-lifecycle.md#disable-and-removal) is explicit.
+The APK requests removal once through the existing coordinator and presents
+the typed result. An unconfirmed reply does not trigger a second attempt or
+open the Android uninstall prompt.
 
-The native supervisor tests additionally cover bounded output draining and
-warning recovery/redaction. Its updated ARM64 executable was exercised through
-`adb shell su` on Pixel 8 Pro on 2026-09-15 using the isolated fixture script.
-The production canonical file and activators were not touched; no APK was
-installed and the device was not rebooted. This does not validate Activity
-recreation or the root permission domain of app-originated execution.
+## Publications, logging and capture
 
-## Connected UI and lifecycle
+The publication updates confirmed config and effective app logging. One reducer
+fences connection generations, request ordering, epochs and revisions. Current and
+last-good state remain distinct; disconnect never becomes empty config or disabled
+protection.
 
-Canonical switches display requested intent immediately and remain busy through
-their operation. Known persistence failure returns to confirmed state. Persistence
-success followed by activation failure keeps the saved value and offers explicit
-activation repair. Secret and cleanup failures direct the user to the original
-action; backend activation cannot repair them. Initial/automatic/manual readback
-has visible progress, and a continued unknown outcome pauses config writes.
-Agent control remains an ordinary DataStore preference and does not use root.
+Core owns generic capture leases and restores the previous logging intent after
+the last release/expiry. Forensic actions run in process scope, renew leases and
+release in a noncancellable finalizer. Logcat recording survives APK death. The
+journal's restoration obligation survives recording acknowledgement/deletion.
+There are no app-local logging-token writes alongside core's writer.
 
-Configuration feedback has one UI owner across screen navigation. Routine saves
-show progress inside the switch thumb without inserting status rows or changing
-the control width. Success is silent. Known failures use an overlay Snackbar;
-confirmed persistence followed by activation failure offers explicit activation
-repair. Invalid/unavailable state and uncertainty
-remaining after automatic readback use a dismissible dialog. Dismissal does not
-reopen it on ordinary recomposition/navigation; an attempted configuration change
-opens it again without submitting the mutation. Manual rechecking shows progress
-inside the dialog. Browsing retained app lists remains available while writes are
-paused. Neither notifications nor recovery add a permanent settings entry.
+Configuration feedback has one owner across navigation: pending switches, quiet
+success, failure Snackbar, activation repair and a read/recheck gate. Desired
+state, delivery evidence and actual diagnostic measurements stay separate.
 
-The feedback update passes 632 JVM tests, warnings-as-errors compilation, ktlint,
-detekt, CPD and Android lint. Tests cover dialog acknowledgement/reopening, quiet
-automatic readback, failure classification and repeated activation repair. Visual
-verification of this update on a physical device remains outstanding.
-
-Startup preparation is process-owned and single-flight. A recreated Activity
-joins the same preparation. Admission reopening triggers fresh self-target
-preparation. A paused lane leaves the read interface available; the app never
-reboots the device itself.
-
-Logging capture acquisition/release is ordered with all writes. Effective debug
-is fresh user intent OR at least one active token. Release updates token ownership
-even while writes are paused. After successful manual recovery, the coordinator
-can submit a fresh logging reconciliation if the released token left debug on;
-this is distinct from replaying the interrupted operation. The switch explains
-when a capture is keeping logs enabled. Forensic capture reservation and bundle
-assembly are not migrated by this logging integration.
-
-Full reset has a separate Cleanup phase, validates canonical-file absence, and
-publishes Missing. It preserves `/data/adb/vpnhide/app-state/`, including the
-permanent lock inode and receipts. It rejects active logging capture and any open
-draft. Ordinary queued edits cannot resurrect a removed config; only explicit
-startup/import bootstrap may create it. Invalid or inaccessible canonical data
-remain a read/recheck gate; they are never silently replaced with defaults.
-
-Bridge results retain `ok`, `changed` and restart advice and add `errorCode`,
-`phases`, `conflicts` (path segment arrays), and `draftPending`. `changed` reports
-confirmed persistence even when activation or a late UI conflict fails. Results
-do not claim that an uncertain phase failed or that unattempted work ran.
-
-## Runtime integration validation
-
-The signed release APK built successfully with R8 and release vital lint; its
-signature verified, and both ARM64/ARMv7 mutation helpers are packaged. No APK
-was installed and no device reboot was performed for this integration stage.
-
-On 2026-09-15, all 624 JVM tests passed (17 added for this integration), with
-no failures or skips. Kotlin compilation with `-PvpnhideWarningsAsErrors`, ktlint,
-detekt, CPD and Android `lintDebug` passed. New status text covers EN/RU/ZH. The local checks used two Gradle workers
-and a separate single-use daemon for lint; no project lint rules were disabled.
-
-The JVM suite covers capture/user intent ordering, release during paused recovery,
-reset readback and lock-inode preservation, editor merge/acknowledgement, bridge
-phase/conflict reporting, presentation decisions and joined startup after waiter
-cancellation. Root dispatch tests use controlled coroutine gates, and reset tests
-run the actual shell builder against isolated temporary paths.
-
-Device acceptance remains outstanding: install the signed APK, exercise first
-adoption, root authorization delay, activity recreation,
-bridge/UI conflicts, and capture cleanup. Host tests and APK compilation do not
-establish app-originated root permissions or visible behavior on a physical device.
-
-Observation generations have since been connected; see the
-[observation coordinator](observation-coordinator.md) for their publication boundary.
-Diagnostic invalidation, eligibility, execution and capture reservation must follow the separately reviewed
-[diagnostic semantics](notes/diagnostics-state-analysis.md) and transition contract.
+Device-local next-boot kernel selection uses `StageBackendChoice` through this
+same coordinator and operation-ID recovery path. It has no canonical edits,
+protects drafts during preparation, and reports the actual Core Maintenance
+receipt. Saving a choice is distinct from applying a backend; the publication
+shows PendingRestart or Unverified separately from current confirmed delivery.
+No automatic restart or optimistic per-toggle Save change is introduced.

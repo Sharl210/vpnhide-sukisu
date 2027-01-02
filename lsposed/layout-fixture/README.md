@@ -42,3 +42,5 @@ adb -s emulator-5554 shell settings put system font_scale 1.0
 
 This checks the actual layout components with fixture data, not root/module
 integration. Run the standard Android quality gates separately.
+
+For interactive issue/help scenarios on a normal APK, use [Agent Control](../../tools/agent-mcp/README.md#ui-scenarios). No fixture Activity is required.

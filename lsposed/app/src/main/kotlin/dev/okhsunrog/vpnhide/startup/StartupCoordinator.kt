@@ -1,12 +1,10 @@
 package dev.okhsunrog.vpnhide.startup
 
 import android.content.Context
-import dev.okhsunrog.vpnhide.BuildConfig
 import dev.okhsunrog.vpnhide.CanonicalConfigRepository
 import dev.okhsunrog.vpnhide.ConfigCoordinatorMode
 import dev.okhsunrog.vpnhide.DashboardCache
 import dev.okhsunrog.vpnhide.DashboardState
-import dev.okhsunrog.vpnhide.PackageInventorySeed
 import dev.okhsunrog.vpnhide.RootSnapshot
 import dev.okhsunrog.vpnhide.RootSnapshotCache
 import dev.okhsunrog.vpnhide.SelfTargetFailureKind
@@ -14,16 +12,13 @@ import dev.okhsunrog.vpnhide.SelfTargetPreparation
 import dev.okhsunrog.vpnhide.UpdateCheckCache
 import dev.okhsunrog.vpnhide.cleanupStaleZygiskStatus
 import dev.okhsunrog.vpnhide.diagnostics.DiagnosticsCache
-import dev.okhsunrog.vpnhide.diagnostics.RoutingGateCache
 import dev.okhsunrog.vpnhide.diagnostics.retryDiagnosticsAndDashboard
 import dev.okhsunrog.vpnhide.ensureSelfInTargets
 import dev.okhsunrog.vpnhide.next
-import dev.okhsunrog.vpnhide.picker.AppAutoHideSignal
 import dev.okhsunrog.vpnhide.picker.AppListCache
+import dev.okhsunrog.vpnhide.picker.AutoHideScan
 import dev.okhsunrog.vpnhide.picker.TargetsCache
-import dev.okhsunrog.vpnhide.picker.toAutoHideSignal
 import dev.okhsunrog.vpnhide.reconcileAutoHiddenPackages
-import dev.okhsunrog.vpnhide.runRuntimeConfigReconcile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -54,20 +49,20 @@ internal sealed interface StartupSelfTargetState {
 
 internal class StartupCoordinator(
     private val appContext: Context,
-    private val appVersionName: String = BuildConfig.VERSION_NAME,
+    private val owner: CoroutineScope = CanonicalConfigRepository.processScope,
+    private val preparationDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    private val availability: kotlinx.coroutines.flow.Flow<ConfigCoordinatorMode> = CanonicalConfigRepository.state.map { it.mode },
     private val initializeConfig: suspend () -> Unit = { CanonicalConfigRepository.initialize(appContext) },
     private val prepareSelfTargetsCommand: suspend (String) -> SelfTargetPreparation = ::ensureSelfInTargets,
     private val cleanupZygiskStatus: (Context, String?) -> Unit = ::cleanupStaleZygiskStatus,
-    private val seedRootSnapshotInventory: (PackageInventorySeed?) -> Unit = RootSnapshotCache::seedPackageInventory,
-    private val seedRootSnapshot: (Map<String, String>) -> Unit = RootSnapshotCache::seedSnapshot,
+    private val invalidateRootSnapshot: () -> Unit = { RootSnapshotCache.markStale(dev.okhsunrog.vpnhide.ReadReason.Explicit) },
     private val markStartupEvent: (String) -> Unit = StartupTrace::mark,
-    private val reconcileRuntimeConfig: suspend () -> Unit = { runRuntimeConfigReconcile() },
-    private val reconcileAutoHidden: suspend (List<AppAutoHideSignal>) -> Unit =
-        { signals -> reconcileAutoHiddenPackages(appContext, signals) },
+    private val reconcileAutoHidden: suspend (AutoHideScan) -> Unit =
+        { scan -> reconcileAutoHiddenPackages(appContext, scan) },
 ) {
-    private val owner = CanonicalConfigRepository.processScope
     private val prepareMutex = Mutex()
     private var prepareTask: Deferred<Unit>? = null
+    private var processNeedsRestart = false
 
     companion object {
         @Volatile private var instance: StartupCoordinator? = null
@@ -81,23 +76,16 @@ internal class StartupCoordinator(
             }
     }
 
-    private fun observeAvailability() {
+    internal fun observeAvailability() {
         owner.launch {
-            CanonicalConfigRepository.state.map { it.mode }.distinctUntilChanged().collect { mode ->
-                if (mode == ConfigCoordinatorMode.Open) prepareSelfTargets(force = true)
+            availability.distinctUntilChanged().collect { mode ->
+                if (mode == ConfigCoordinatorMode.Open) prepareSelfTargets(force = selfTargetState.value is StartupSelfTargetState.Failed)
             }
         }
     }
 
     private val _selfTargetState = MutableStateFlow<StartupSelfTargetState>(StartupSelfTargetState.Preparing)
     val selfTargetState: StateFlow<StartupSelfTargetState> = _selfTargetState.asStateFlow()
-
-    // The runtime channels carry a `vpnhide 2 config` snapshot derived by the
-    // activator from canonical JSON. A once-per-session reconcile is enough
-    // (Save / the debug toggle re-run the activator on their own afterwards).
-    private val reconcileStarted =
-        java.util.concurrent.atomic
-            .AtomicBoolean(false)
 
     // The auto-hide reconcile observer is a single session-long collector; guard
     // against starting a second one if ensureInitialCaches re-runs.
@@ -108,7 +96,10 @@ internal class StartupCoordinator(
     suspend fun prepareSelfTargets(force: Boolean = false) {
         val task =
             prepareMutex.withLock {
-                if (force && prepareTask?.isCompleted == true) prepareTask = null
+                if (force && prepareTask?.isCompleted == true) {
+                    invalidateRootSnapshot()
+                    prepareTask = null
+                }
                 prepareTask ?: owner.async { prepareSelfTargetsOnce() }.also { prepareTask = it }
             }
         task.await()
@@ -120,26 +111,17 @@ internal class StartupCoordinator(
         initializeConfig()
         markStartupEvent("config_init_done")
         val preparation =
-            withContext(Dispatchers.IO) {
+            withContext(preparationDispatcher) {
                 val next = prepareSelfTargetsCommand(appContext.packageName)
                 if (next.rootAvailable) {
-                    val inventory =
-                        if (next.pmPackages != null && next.pmUsers != null) {
-                            PackageInventorySeed(next.pmPackages, next.pmUsers)
-                        } else {
-                            null
-                        }
-                    // A read that wrote nothing seeds the whole snapshot (no second
-                    // root shell); after a write only the package inventory survives.
-                    val sections = next.sections
-                    if (sections != null) seedRootSnapshot(sections) else seedRootSnapshotInventory(inventory)
                     cleanupZygiskStatus(appContext, next.currentBootId)
                 }
                 next
             }
         markStartupEvent("self_targets_done")
         if (preparation.rootAvailable) {
-            _selfTargetState.value = StartupSelfTargetState.Ready(preparation.selfNeedsRestart)
+            processNeedsRestart = processNeedsRestart || preparation.selfNeedsRestart
+            _selfTargetState.value = StartupSelfTargetState.Ready(processNeedsRestart)
         } else {
             markStartupEvent("self_targets_failed")
             _selfTargetState.value =
@@ -157,13 +139,8 @@ internal class StartupCoordinator(
     fun ensureInitialCaches(selfNeedsRestart: Boolean) {
         AppListCache.ensureLoaded(appContext)
         DashboardCache.ensureLoaded(appContext, selfNeedsRestart)
-        // Seed the shared routing gate as early as selfNeedsRestart is known — this is
-        // also the earliest point the process-scoped VPN transport watcher (Phase 3)
-        // can find inputs to refresh against.
-        RoutingGateCache.ensureLoaded(appContext, selfNeedsRestart)
-        // The cache parks at Blocked(NEEDS_RESTART) itself when selfNeedsRestart — this
-        // is also the first run() call, so it stamps the process-constant flag.
-        DiagnosticsCache.run(appContext, selfNeedsRestart)
+        // Subscribe only. Core owns autonomous admission and cached evidence.
+        DiagnosticsCache.snapshot
         startAutoHideReconcile()
     }
 
@@ -182,40 +159,24 @@ internal class StartupCoordinator(
     private fun startAutoHideReconcile() {
         if (!autoHideReconcileStarted.compareAndSet(false, true)) return
         owner.launch(Dispatchers.IO) {
-            AppListCache.apps.filterNotNull().collect { apps ->
-                reconcileAutoHidden(apps.map { it.toAutoHideSignal() })
-            }
+            AppListCache.value
+                .filterNotNull()
+                .map { it.autoHide }
+                .distinctUntilChanged()
+                .collect(reconcileAutoHidden)
         }
     }
 
-    /**
-     * Protection parses the shared root snapshot from memory as soon as it exists.
-     * The runtime reconcile (a forced native activation) waits for [dashboardReady]:
-     * its completion invalidates every root observation, and running it while the
-     * first Dashboard derivation and the diagnostic suite are still in flight put a
-     * second root snapshot plus a repeated derivation on the cold-start critical path
-     * (measured at roughly 1.4 s on Pixel 8 Pro). After first paint the same
-     * refresh happens in the background.
-     */
+    /** Prewarm target facts from the shared root observation; core owns policy application. */
     fun ensureProtectionCacheAfterRootSnapshot(
         selfNeedsRestart: Boolean?,
         rootSnapshot: RootSnapshot?,
-        dashboardReady: Boolean,
     ) {
-        if (selfNeedsRestart != null && rootSnapshot != null) {
-            TargetsCache.ensureLoaded()
-            if (dashboardReady && reconcileStarted.compareAndSet(false, true)) {
-                owner.launch(Dispatchers.IO) { reconcileRuntimeConfigNow() }
-            }
-        }
-    }
-
-    private suspend fun reconcileRuntimeConfigNow() {
-        reconcileRuntimeConfig()
+        if (selfNeedsRestart != null && rootSnapshot != null) TargetsCache.ensureLoaded()
     }
 
     fun ensureUpdateFresh(scope: CoroutineScope) {
-        UpdateCheckCache.ensureFresh(scope, appVersionName)
+        UpdateCheckCache.ensureFresh(scope)
     }
 
     /** Pull-to-refresh on the Dashboard: the one explicit re-check, plus the update check. */
@@ -224,7 +185,7 @@ internal class StartupCoordinator(
         selfNeedsRestart: Boolean,
     ) {
         retryDiagnosticsAndDashboard(appContext, selfNeedsRestart)
-        UpdateCheckCache.refresh(scope, appVersionName)
+        UpdateCheckCache.refresh(scope)
     }
 
     fun refreshProtection() {

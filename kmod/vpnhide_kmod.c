@@ -40,6 +40,7 @@
  * unconditional lifetime invariant.
  */
 
+#include "shared/vpnhide_init_contract.h"
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/kernel.h>
@@ -81,10 +82,21 @@
 #endif
 
 #define MODNAME "vpnhide"
-/* Mirror of vpnhide_protocol::MAX_TARGET_UIDS (crates/protocol/src/lib.rs); the
- * activator truncates the projected config to this many targets, so keep both in
- * sync. */
+/* Mirror of vpnhide_protocol::MAX_TARGET_UIDS (crates/protocol/src/lib.rs).
+ * Core rejects oversized projections before persistence; never truncate policy.
+ */
 #define MAX_TARGET_UIDS 160
+
+/* Private loader experiment, protocol 1. Unknown parameters can be ignored by
+ * Linux; userspace must verify this capability in the exact hashed ELF before
+ * dispatch. This is not proof of private ABI compatibility or hook health.
+ */
+static bool preflight_only;
+module_param(preflight_only, bool, 0);
+MODULE_PARM_DESC(preflight_only,
+		 "Loader preflight only; return EUCLEAN before VPNHide effects");
+MODULE_INFO(vpnhide_preflight, "1");
+MODULE_INFO(vpnhide_init_contract, VPNHIDE_INIT_CONTRACT_VERSION);
 
 /*
  * Pre-allocated kretprobe instance pool size, applied to every probe.
@@ -111,7 +123,7 @@ MODULE_PARM_DESC(filesystem_hiding,
 		 "install optional sysfs/proc-sys interface concealment hooks");
 
 #ifndef VPNHIDE_PROBE_MASK_DEFAULT
-#define VPNHIDE_PROBE_MASK_DEFAULT 0x1fffu
+#define VPNHIDE_PROBE_MASK_DEFAULT 0x7fffu
 #endif
 
 /*
@@ -124,9 +136,9 @@ MODULE_PARM_DESC(filesystem_hiding,
  * 11 gates the socket-bind kprobe hooks (register_socket_bind_hooks). Bit 12
  * gates the filesystem/VFS concealment kprobe hooks (register_filesystem_hooks) —
  * ANDed with the filesystem_hiding param, so filesystem hooks register only
- * when BOTH are set.
+ * when BOTH are set. Bits 13 and 14 gate the proc dev and IPv6 address probes.
  *
- * Default VPNHIDE_PROBE_MASK_DEFAULT (0x1fff) sets every bit = current
+ * Default VPNHIDE_PROBE_MASK_DEFAULT (0x7fff) sets every bit = current
  * shipped behaviour. Build a diagnostic variant with a reduced hook set
  * baked in by overriding the macro at compile time
  * (-DVPNHIDE_PROBE_MASK_DEFAULT=0x...); no source edits needed per variant.
@@ -356,18 +368,16 @@ static ssize_t ctl_write(struct file *file, const char __user *ubuf,
 	buf = kmalloc(count + 1, GFP_KERNEL);
 	if (!buf)
 		return -ENOMEM;
+	if (copy_from_user(buf, ubuf, count)) {
+		kfree(buf);
+		return -EFAULT;
+	}
+	buf[count] = '\0';
 	newt = kcalloc(MAX_TARGET_UIDS, sizeof(*newt), GFP_KERNEL);
 	if (!newt) {
 		kfree(buf);
 		return -ENOMEM;
 	}
-
-	if (copy_from_user(buf, ubuf, count)) {
-		kfree(newt);
-		kfree(buf);
-		return -EFAULT;
-	}
-	buf[count] = '\0';
 
 	/* Seed `dbg` with the live value so an absent `debug` line means
 	 * "unchanged from current", per §4.3. */
@@ -957,17 +967,25 @@ struct open_flags;
 typedef int (*filename_lookup_fn)(int dfd, struct filename *name,
 				  unsigned int flags, struct path *path,
 				  struct path *root);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+typedef int (*user_path_at_fn)(int dfd, const char __user *name,
+			       unsigned int flags, struct path *path);
+#endif
 typedef struct file *(*do_filp_open_fn)(int dfd, struct filename *name,
 					const struct open_flags *op);
 typedef int (*vfs_getattr_fn)(const struct path *path, struct kstat *stat,
 			      u32 request_mask, unsigned int query_flags);
-typedef int (*iterate_dir_fn)(struct file *file, struct dir_context *ctx);
+typedef int (*readdir_fn)(struct file *file, struct dir_context *ctx);
 typedef void (*path_put_fn)(const struct path *path);
 
 static filename_lookup_fn original_filename_lookup;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+static user_path_at_fn original_user_path_at;
+#endif
 static do_filp_open_fn original_do_filp_open;
 static vfs_getattr_fn original_vfs_getattr;
-static iterate_dir_fn original_iterate_dir;
+static readdir_fn original_kernfs_readdir;
+static readdir_fn original_proc_sys_readdir;
 
 /*
  * path_put() is exported in kallsyms but not on every OEM's GKI KMI module
@@ -1129,13 +1147,8 @@ static noinline __nocfi void call_resolved_path_put(const struct path *path)
 	barrier();
 }
 
-static noinline int vpnhide_filename_lookup(int dfd, struct filename *name,
-					    unsigned int flags,
-					    struct path *path,
-					    struct path *root)
+static int filter_resolved_iface_path(int ret, struct path *path)
 {
-	int ret = call_original_filename_lookup(dfd, name, flags, path, root);
-
 	/* resolved_path_put may be NULL on kernels that neither export nor
 	 * expose path_put; leave the resolved path intact rather than leak its
 	 * reference — the interception is skipped, not the whole hook. */
@@ -1149,6 +1162,39 @@ static noinline int vpnhide_filename_lookup(int dfd, struct filename *name,
 	}
 	return ret;
 }
+
+static noinline int vpnhide_filename_lookup(int dfd, struct filename *name,
+					    unsigned int flags,
+					    struct path *path,
+					    struct path *root)
+{
+	return filter_resolved_iface_path(
+		call_original_filename_lookup(dfd, name, flags, path, root),
+		path);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+/* Clang can inline filename_lookup into user_path_at on android16-6.12.
+ * Catch access checks there while retaining filename_lookup for other callers.
+ */
+static noinline __nocfi int call_original_user_path_at(int dfd,
+						       const char __user *name,
+						       unsigned int flags,
+						       struct path *path)
+{
+	int ret = original_user_path_at(dfd, name, flags, path);
+
+	barrier();
+	return ret;
+}
+
+static noinline int vpnhide_user_path_at(int dfd, const char __user *name,
+					 unsigned int flags, struct path *path)
+{
+	return filter_resolved_iface_path(
+		call_original_user_path_at(dfd, name, flags, path), path);
+}
+#endif
 
 static noinline __nocfi struct file *
 call_original_do_filp_open(int dfd, struct filename *name,
@@ -1246,45 +1292,71 @@ vpnhide_filldir(struct dir_context *ctx, const char *name, int namelen,
 		       VPNHIDE_FILLDIR_CONTINUE;
 }
 
-static noinline __nocfi int call_original_iterate_dir(struct file *file,
-						      struct dir_context *ctx)
+static noinline __nocfi int call_original_readdir(readdir_fn original,
+						  struct file *file,
+						  struct dir_context *ctx)
 {
-	int ret = original_iterate_dir(file, ctx);
+	int ret = original(file, ctx);
 
 	barrier();
 	return ret;
 }
 
-static noinline int vpnhide_iterate_dir(struct file *file,
-					struct dir_context *ctx)
+static int filter_readdir(readdir_fn original, struct file *file,
+			  struct dir_context *ctx)
 {
-	struct readdir_filter_state *state;
+	struct readdir_filter_state state;
 	unsigned long irqflags;
 	int ret;
 
 	if (!filesystem_filter_active() || !file || !ctx ||
 	    !dentry_is_iface_listing_dir(file->f_path.dentry))
-		return call_original_iterate_dir(file, ctx);
+		return call_original_readdir(original, file, ctx);
 
-	state = kmalloc(sizeof(*state), GFP_KERNEL);
-	if (!state)
-		return call_original_iterate_dir(file, ctx);
-	state->ctx = ctx;
-	state->original_actor = READ_ONCE(ctx->actor);
+	/* The filesystem callback invokes the actor synchronously under the
+	 * directory lock. Keep the state on the stack for that call.
+	 */
+	state.ctx = ctx;
+	state.original_actor = READ_ONCE(ctx->actor);
 	spin_lock_irqsave(&readdir_filter_lock, irqflags);
-	list_add(&state->node, &readdir_filter_states);
+	list_add(&state.node, &readdir_filter_states);
 	spin_unlock_irqrestore(&readdir_filter_lock, irqflags);
 	WRITE_ONCE(ctx->actor, vpnhide_filldir);
 
-	ret = call_original_iterate_dir(file, ctx);
+	ret = call_original_readdir(original, file, ctx);
 
-	WRITE_ONCE(ctx->actor, state->original_actor);
+	WRITE_ONCE(ctx->actor, state.original_actor);
 	spin_lock_irqsave(&readdir_filter_lock, irqflags);
-	list_del(&state->node);
+	list_del(&state.node);
 	spin_unlock_irqrestore(&readdir_filter_lock, irqflags);
-	kfree(state);
 	return ret;
 }
+
+/* getdents64 can inline iterate_dir, but still invokes the filesystem's
+ * directory callback through file_operations.
+ */
+static noinline int vpnhide_kernfs_readdir(struct file *file,
+					   struct dir_context *ctx)
+{
+	return filter_readdir(original_kernfs_readdir, file, ctx);
+}
+
+static noinline int vpnhide_proc_sys_readdir(struct file *file,
+					     struct dir_context *ctx)
+{
+	return filter_readdir(original_proc_sys_readdir, file, ctx);
+}
+
+enum filesystem_hook_id {
+	VFS_FILENAME_LOOKUP,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	VFS_USER_PATH_AT,
+#endif
+	VFS_DO_FILP_OPEN,
+	VFS_GETATTR,
+	VFS_KERNFS_READDIR,
+	VFS_PROC_SYS_READDIR,
+};
 
 struct filesystem_kprobe_hook {
 	const char *name;
@@ -1316,31 +1388,47 @@ static void filesystem_kprobe_post(struct kprobe *kp, struct pt_regs *regs,
 }
 
 static struct filesystem_kprobe_hook filesystem_kprobe_hooks[] = {
-	{
+	[VFS_FILENAME_LOOKUP] = {
 		.name = "filename_lookup",
 		.replacement = (unsigned long)vpnhide_filename_lookup,
 		.kp = { .symbol_name = "filename_lookup",
 			.pre_handler = filesystem_kprobe_pre,
 			.post_handler = filesystem_kprobe_post },
 	},
-	{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	[VFS_USER_PATH_AT] = {
+		.name = "user_path_at",
+		.replacement = (unsigned long)vpnhide_user_path_at,
+		.kp = { .symbol_name = "user_path_at",
+			.pre_handler = filesystem_kprobe_pre,
+			.post_handler = filesystem_kprobe_post },
+	},
+#endif
+	[VFS_DO_FILP_OPEN] = {
 		.name = "do_filp_open",
 		.replacement = (unsigned long)vpnhide_do_filp_open,
 		.kp = { .symbol_name = "do_filp_open",
 			.pre_handler = filesystem_kprobe_pre,
 			.post_handler = filesystem_kprobe_post },
 	},
-	{
+	[VFS_GETATTR] = {
 		.name = "vfs_getattr",
 		.replacement = (unsigned long)vpnhide_vfs_getattr,
 		.kp = { .symbol_name = "vfs_getattr",
 			.pre_handler = filesystem_kprobe_pre,
 			.post_handler = filesystem_kprobe_post },
 	},
-	{
-		.name = "iterate_dir",
-		.replacement = (unsigned long)vpnhide_iterate_dir,
-		.kp = { .symbol_name = "iterate_dir",
+	[VFS_KERNFS_READDIR] = {
+		.name = "kernfs_fop_readdir",
+		.replacement = (unsigned long)vpnhide_kernfs_readdir,
+		.kp = { .symbol_name = "kernfs_fop_readdir",
+			.pre_handler = filesystem_kprobe_pre,
+			.post_handler = filesystem_kprobe_post },
+	},
+	[VFS_PROC_SYS_READDIR] = {
+		.name = "proc_sys_readdir",
+		.replacement = (unsigned long)vpnhide_proc_sys_readdir,
+		.kp = { .symbol_name = "proc_sys_readdir",
 			.pre_handler = filesystem_kprobe_pre,
 			.post_handler = filesystem_kprobe_post },
 	},
@@ -1385,8 +1473,8 @@ static int register_filesystem_hooks(void)
 	int i, ret;
 
 	/* Best-effort: if path_put cannot be resolved, the other filesystem
-	 * hooks still register and vpnhide_filename_lookup simply skips its one
-	 * interception (guarded on resolved_path_put). */
+	 * hooks still register and the lookup redirects skip filtering
+	 * the resolved path. */
 	if (!resolved_path_put)
 		resolved_path_put =
 			(path_put_fn)resolve_kernel_symbol("path_put");
@@ -1400,18 +1488,26 @@ static int register_filesystem_hooks(void)
 			goto fail;
 		hook->registered = true;
 		switch (i) {
-		case 0:
+		case VFS_FILENAME_LOOKUP:
 			original_filename_lookup =
 				(filename_lookup_fn)hook->kp.addr;
 			break;
-		case 1:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+		case VFS_USER_PATH_AT:
+			original_user_path_at = (user_path_at_fn)hook->kp.addr;
+			break;
+#endif
+		case VFS_DO_FILP_OPEN:
 			original_do_filp_open = (do_filp_open_fn)hook->kp.addr;
 			break;
-		case 2:
+		case VFS_GETATTR:
 			original_vfs_getattr = (vfs_getattr_fn)hook->kp.addr;
 			break;
-		case 3:
-			original_iterate_dir = (iterate_dir_fn)hook->kp.addr;
+		case VFS_KERNFS_READDIR:
+			original_kernfs_readdir = (readdir_fn)hook->kp.addr;
+			break;
+		case VFS_PROC_SYS_READDIR:
+			original_proc_sys_readdir = (readdir_fn)hook->kp.addr;
 			break;
 		}
 		pr_info(MODNAME ": VFS redirect kprobe(%s) registered\n",
@@ -2046,6 +2142,76 @@ static struct kretprobe ipv6_route_krp = {
 	.kp.symbol_name = "ipv6_route_seq_show",
 };
 
+/* The show callbacks are used by procfs regardless of how userspace reads it.
+ * Only inspect bytes appended by this call and leave seq_file overflow retries
+ * to the kernel. The /proc/net/dev header has no colon-delimited name. */
+struct proc_iface_data {
+	struct seq_file *seq;
+	size_t start_count;
+	enum vpnhide_hook_id hook;
+};
+
+static int proc_iface_entry(struct kretprobe_instance *ri, struct pt_regs *regs,
+			    enum vpnhide_hook_id hook)
+{
+	struct proc_iface_data *data = (void *)ri->data;
+	struct seq_file *seq = (struct seq_file *)regs->regs[0];
+
+	if (!seq || !hook_active(hook))
+		return 1;
+	data->seq = seq;
+	data->start_count = seq->count;
+	data->hook = hook;
+	return 0;
+}
+
+static int proc_dev_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	return proc_iface_entry(ri, regs, VPNHIDE_HOOK_RTNL_FILL_IFINFO);
+}
+
+static int proc_if6_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	return proc_iface_entry(ri, regs, VPNHIDE_HOOK_INET6_FILL_IFADDR);
+}
+
+static int proc_iface_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct proc_iface_data *data = (void *)ri->data;
+	struct seq_file *seq = data->seq;
+	size_t count;
+
+	if ((int)regs_return_value(regs) || seq_has_overflowed(seq))
+		return 0;
+	count = vpnhide_compact_seq_lines(
+		seq->buf, data->start_count, seq->count,
+		data->hook == VPNHIDE_HOOK_RTNL_FILL_IFINFO ?
+			VPNHIDE_FIELD_BEFORE_COLON :
+			VPNHIDE_FIELD_LAST,
+		vpnhide_iface_is_vpn);
+	if (count != seq->count) {
+		seq->count = count;
+		record_hook_hit(data->hook);
+	}
+	return 0;
+}
+
+static struct kretprobe proc_dev_krp = {
+	.handler = proc_iface_ret,
+	.entry_handler = proc_dev_entry,
+	.data_size = sizeof(struct proc_iface_data),
+	.maxactive = VPNHIDE_KRETPROBE_MAXACTIVE,
+	.kp.symbol_name = "dev_seq_show",
+};
+
+static struct kretprobe proc_if6_krp = {
+	.handler = proc_iface_ret,
+	.entry_handler = proc_if6_entry,
+	.data_size = sizeof(struct proc_iface_data),
+	.maxactive = VPNHIDE_KRETPROBE_MAXACTIVE,
+	.kp.symbol_name = "if6_seq_show",
+};
+
 /* ================================================================== */
 /*  Route netlink helpers                                             */
 /* ================================================================== */
@@ -2443,23 +2609,26 @@ static struct kretprobe fib_rule_fill_krp = {
 struct kretprobe_reg {
 	struct kretprobe *krp;
 	enum vpnhide_hook_id hook_id;
+	unsigned int probe_bit;
 	bool registered;
 };
 
 static struct kretprobe_reg probes[] = {
-	{ &dev_ioctl_krp, VPNHIDE_HOOK_DEV_IOCTL, false },
-	{ &sock_ioctl_krp, VPNHIDE_HOOK_SOCK_IOCTL, false },
-	{ &rtnl_fill_krp, VPNHIDE_HOOK_RTNL_FILL_IFINFO, false },
-	{ &inet6_fill_krp, VPNHIDE_HOOK_INET6_FILL_IFADDR, false },
-	{ &inet_fill_krp, VPNHIDE_HOOK_INET_FILL_IFADDR, false },
-	{ &fib_route_krp, VPNHIDE_HOOK_FIB_ROUTE_SEQ_SHOW, false },
-	{ &ipv6_route_krp, VPNHIDE_HOOK_IPV6_ROUTE_SEQ_SHOW, false },
-	{ &fib_dump_krp, VPNHIDE_HOOK_FIB_DUMP_INFO, false },
-	{ &rt6_fill_krp, VPNHIDE_HOOK_RT6_FILL_NODE, false },
-	{ &fib_rule_fill_krp, VPNHIDE_HOOK_FIB_NL_FILL_RULE, false },
-	/* Appended at the end so existing probe_mask bit indices are unchanged.
-	 * Shares hook id DEV_IOCTL with dev_ioctl_krp (both by-name ioctls). */
-	{ &devinet_ioctl_krp, VPNHIDE_HOOK_DEV_IOCTL, false },
+	{ &dev_ioctl_krp, VPNHIDE_HOOK_DEV_IOCTL, 0 },
+	{ &sock_ioctl_krp, VPNHIDE_HOOK_SOCK_IOCTL, 1 },
+	{ &rtnl_fill_krp, VPNHIDE_HOOK_RTNL_FILL_IFINFO, 2 },
+	{ &inet6_fill_krp, VPNHIDE_HOOK_INET6_FILL_IFADDR, 3 },
+	{ &inet_fill_krp, VPNHIDE_HOOK_INET_FILL_IFADDR, 4 },
+	{ &fib_route_krp, VPNHIDE_HOOK_FIB_ROUTE_SEQ_SHOW, 5 },
+	{ &ipv6_route_krp, VPNHIDE_HOOK_IPV6_ROUTE_SEQ_SHOW, 6 },
+	{ &fib_dump_krp, VPNHIDE_HOOK_FIB_DUMP_INFO, 7 },
+	{ &rt6_fill_krp, VPNHIDE_HOOK_RT6_FILL_NODE, 8 },
+	{ &fib_rule_fill_krp, VPNHIDE_HOOK_FIB_NL_FILL_RULE, 9 },
+	{ &devinet_ioctl_krp, VPNHIDE_HOOK_DEV_IOCTL, 10 },
+	/* Report probe registration in vpnhide_diag. A proc probe alone cannot
+	 * establish that its matching netlink hook registered. */
+	{ &proc_dev_krp, VPNHIDE_HOOK_COUNT, 13 },
+	{ &proc_if6_krp, VPNHIDE_HOOK_COUNT, 14 },
 };
 
 /* Bitset of logical hooks that fully registered — the `status` hooks mask. */
@@ -2469,7 +2638,8 @@ static u32 installed_hook_mask(void)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(probes); i++)
-		if (probes[i].registered)
+		if (probes[i].registered &&
+		    probes[i].hook_id != VPNHIDE_HOOK_COUNT)
 			mask |= vpnhide_hook_bit(probes[i].hook_id);
 	if (socket_bind_hooks_registered)
 		mask |= vpnhide_hook_bit(VPNHIDE_HOOK_SOCKET_BIND_INTERFACE);
@@ -2595,9 +2765,15 @@ static int vpnhide_diag_show(struct seq_file *m, void *v)
 	return 0;
 }
 
-static int __init vpnhide_init(void)
+static int __init vpnhide_init_impl(void)
 {
 	int i, ret, ok = 0, attempted = 0;
+
+	/* Keep first, including ahead of diagnostic builds. Never leave a successful
+	 * non-unloadable module resident during a preflight.
+	 */
+	if (unlikely(preflight_only))
+		return -EUCLEAN;
 
 #ifdef VPNHIDE_BARE_INIT
 	pr_info(MODNAME
@@ -2606,7 +2782,7 @@ static int __init vpnhide_init(void)
 #endif
 
 	for (i = 0; i < ARRAY_SIZE(probes); i++) {
-		if (!(probe_mask & (1u << i))) {
+		if (!(probe_mask & (1u << probes[i].probe_bit))) {
 			pr_info(MODNAME
 				": kretprobe(%s) skipped (probe_mask=0x%x)\n",
 				probes[i].krp->kp.symbol_name, probe_mask);
@@ -2687,6 +2863,11 @@ static int __init vpnhide_init(void)
 		": loaded — filesystem_hiding=%d; write a config snapshot to /proc/vpnhide_ctl\n",
 		filesystem_hiding ? 1 : 0);
 	return 0;
+}
+
+static int __init vpnhide_init(void)
+{
+	return vpnhide_normalize_init_result(vpnhide_init_impl());
 }
 
 module_init(vpnhide_init);

@@ -1,5 +1,7 @@
 # Persistent state - every path the project touches
 
+> Paths used by current code. See [0006](rfcs/0006-core-state.md) for intended lifetimes. Do not remove live recovery records based on the future model.
+
 Reference catalogue for answering "where is this stored?", "who reads X?",
 and "what survives a reboot?". The storage source of truth is now the canonical
 JSON config; native runtime channels use the control-v2 / telemetry-v1 text wire
@@ -26,57 +28,57 @@ The single managed desired-state file.
   `settings.autoHiddenPackages: [package]`.
 - Roles per package: `java`, `native` (`Boolean` or hook-name array),
   `appHiding`, `ports`, and the app-owned extension `hidden`.
-- Writer: VPN Hide app via `su` (`StorageConfig.kt`) on Save, startup
-  self-target preparation, debug toggle, and APatch SuperKey setting.
+- Writer: VPN Hide Core only (`vpnhide-core`, `crates/core-daemon`). The app
+  submits edits over the core socket (typed field batches / explicit repair) on Save,
+  startup self-target preparation, the debug toggle and the APatch SuperKey
+  setting. [Direct Core installation](core-maintenance.md#installation-from-the-apk)
+  has no config write path.
 - Readers:
-  - Rust activator bins (`crates/activator`) for native and ports backends.
+  - Core, which projects it onto the selected native backend and Ports (the
+    1.x per-backend activator binaries are gone; `crates/activator` is now a
+    library core links).
   - LSPosed hooks in `system_server` (`SystemServerConfigCache`) directly.
-  - App UI caches (`TargetsCache`, `DashboardData`).
+  - App UI caches (`TargetsCache`, `DashboardData`), through core's published state.
 - Permissions: `0640 root:system`, SELinux `system_data_file`.
 - Lifetime: persistent across reboot, module reinstall, and app reinstall.
 
-The process-owned `CanonicalConfigRepository` orders all app writes and activation
-through root receipts. It publishes confirmed JSON separately from observation
-caches. The app writes the file atomically via temp-file + `mv`. If it is absent, native
-activators treat it as an empty config and app startup creates a new config
-containing the mandatory VPN Hide self-target.
+The process-owned `CanonicalConfigRepository` submits field intent to the Core
+writer. Ordinary Save replaces changed JSON atomically with file and directory
+sync. It returns a direct result without a retained operation. An absent file
+requires explicit bootstrap, import or managed self-target preparation.
+The writer keeps conflict paths in memory for the current epoch. Old
+`field_revisions` and `conflict_floor` keys are ignored on read and omitted
+on the next write. Specialized admission records retain their own write sets
+for uncertain persistence readback and ownership validation.
 
-### App mutation transport metadata
+### Core socket and operation journal
 
-The app uses the [root mutation transport](root-mutation-transport.md) for
-configuration writes and activation. Its preparation API owns:
+- `/data/user_de/0/dev.okhsunrog.vpnhide/vpnhide-core.sock`: core's tarpc socket,
+  bound inside the app's device-encrypted data dir with that dir's owner and
+  SELinux label, peer-checked with `SO_PEERCRED`. Only the release package in user
+  0 has it; the `.dev` sandbox build and secondary-user installs cannot reach core.
+- `/data/adb/vpnhide/core/operations.json`: retained specialized commands,
+  legacy receipts and maintenance recovery. See section 3.
+- `/data/system/vpnhide_config.json.lock` and
+  `/data/adb/vpnhide/core/operations.json.lock`: permanent root-only regular
+  lockfiles. Core holds both flocks from before load until shutdown. Alternate
+  state paths cannot bypass ownership of either resource. FullReset preserves them.
+  Only [explicit full removal](core-module-lifecycle.md#disable-and-removal)
+  unlinks them as the final writer action after manager marking.
+- `<app data dir>/vpnhide-core.sock.lock`: root-owned socket lifetime lock,
+  preventing another server from unlinking a live socket. The app need not open it.
 
-- `/data/adb/vpnhide/app-state/` and `lane/`: root-owned `0700` directories.
-- `lane/lock`: permanent `0600` lock inode; never replace/unlink while an
-  invocation can exist.
-- `lane/state.json`: latest version-1 execution-lifetime receipt, `0600`; written
-  by `vhhelper mutation`, read under its lock, retained across app death and reboot.
-  `lane/state.next` is its atomic replacement staging file. No commands, config,
-  secrets or output are stored here; this is not an operation replay queue.
-- `vhhelper-<sha256>`: versioned root executable, `0700`. The app stages it through
-  `stage-<uuid>`, links it into place without replacing an existing executable,
-  and verifies its digest. Interrupted staging can leave a temporary binary.
-
-Full reset preserves this entire directory: unlinking its lock while the reset
-operation holds it would allow a second independent lock inode. Config, superkey
-and backend service state outside this metadata directory are still removed.
-- App-private `files/vhhelper-<sha256>` and `files/vhhelper-<uuid>.tmp`: extracted
-  APK assets, removed with app data. They contain binary code only.
-
-Old executable versions and receipts currently have no automatic cleanup; safe
-cleanup/adoption belongs to coordinator integration. A same-boot unfinished
-receipt cannot be reset merely because its PID vanished or the app restarted.
-The helper inherits the root manager's SELinux domain; no new policy is installed.
-During the helper rename, any already-staged `vhmutate-<sha256>` inode remains
-untouched so an older supervisor can finish. New sessions use the same lane and
-stage `vhhelper-<sha256>` alongside those older files.
+The 1.x root mutation transport (`/data/adb/vpnhide/app-state/`, the staged
+`vhhelper-<sha256>` executable and its lane lock) is gone; Full Reset removes a
+leftover `app-state/` with the rest of `/data/adb/vpnhide/` except `core/`.
 
 ### Pre-1.0 Config Files (import inputs)
 
 Nothing writes these; up to 0.7.1 they *were* the user's config. 1.0.0 folded
 them into the canonical JSON on first launch, 1.2.0 dropped that fold (and the
 cleanup with it), so a device upgrading 0.7.x → 1.2.x kept the files and lost
-the settings. `LegacyConfigImport.kt` reads them again:
+the settings. Core maintenance captures these fixed sources; shared Rust
+migration policy derives the import and Kotlin supplies previews/dialogs:
 
 - `/data/adb/vpnhide_kmod/targets.txt`, `…_kpm/targets.txt`,
   `…_zygisk/targets.txt` — native role, package names.
@@ -88,143 +90,87 @@ the settings. `LegacyConfigImport.kt` reads them again:
 - `/data/system/vpnhide_uids.txt` — derived from the LSPosed list by the old
   `service.sh`; deleted with the rest, never read back.
 
-The import runs silently at startup when the canonical config holds no
-user-configured app. When it does hold one, a Dashboard banner and a Settings →
-Configuration entry offer three actions: merge, replace, or **delete without
-importing** (for the user who has already reconfigured by hand and only wants
-the leftovers gone — nothing else on the device removes them). All three delete
-every file above and `rmdir` `/data/adb/vpnhide_zygisk` and
-`/data/adb/vpnhide_lsposed`, which hold nothing else; merge and replace do it in
-the same root transaction as the config write, delete runs on its own (no config
-write, no activator — the running config does not change).
+Bootstrap, merge, replace and explicit discard use typed Core commands. Core
+captures complete available profile/UID inventory and binds sources by identity
+and content. Persist precedes archive cleanup. Unresolved UIDs, malformed lines,
+changed or unreadable inputs remain preserved. Successful complete import retains
+a private verified snapshot and retired original inode; it does not erase evidence.
+No missing source or old app-supplied eligibility flag authorizes deletion.
+See [migration boundary](migration.md).
 
 Absence of the files is the "already imported" marker. The banner's *Hide*
 button only sets `legacyImportDismissed` in the app's `ui_settings` DataStore:
 files stay, and the Settings entry keeps every action reachable.
 
-`/data/adb/vpnhide_kmod`, `…_kpm` and `…_ports` survive: they carry live
-`load_status` / `load_dmesg` / `ctl.lock`.
+`/data/adb/vpnhide_kpm` survives: it carries the live `ctl.lock`.
 
 ---
 
 ## 2. Module Install Dirs
 
-Module dirs under `/data/adb/modules/` are replaced by Magisk/KSU/APatch on
-module reinstall. They hold binaries and boot scripts, not user-managed config.
+Module directories are manager-owned installation state, replaced/staged by
+Magisk/KernelSU/APatch. Users install one full Core ZIP. Its `service.sh` directly
+execs the Rust service; `customize.sh` selects the daemon ABI at install time.
+Installer/recovery shims are not runtime activators. See
+[module lifecycle](core-module-lifecycle.md).
 
-### `/data/adb/modules/vpnhide_kmod/`
+| Module/layout | Contents and current scope |
+| --- | --- |
+| `vpnhide_core` | Daemon, service/policy/module metadata, manifest, seven ko candidates, KPM and passive Zygisk ABI pair |
+| Core `payloads/zygisk/` | One passive pair in the ZIP. An explicit Native Zygisk choice publishes matching copies under the installed Core's `zygisk/` directory. |
+| Legacy `vpnhide_kmod`, `vpnhide_kpm`, `vpnhide_zygisk` | Explicit inventory/migration/recovery compatibility; not required separate installs for the unified bundle |
 
-- `module.prop`: module metadata, version, and stamped `gkiVariant=`.
-- `post-fs-data.sh`: thin root-manager entrypoint that execs `activator boot-load`.
-- `service.sh`: starts `activator boot-service` in the background and returns
-  immediately to the root manager's sequential script runner.
-- `uninstall.sh`: thin uninstall entrypoint that execs `activator uninstall`.
-- `activator`: Rust bin that reads canonical JSON, lists Android users and
-  resolves packages with `pm list packages -U --user <id>` for each user,
-  loads the `.ko` during `post-fs-data`, owns its typed load diagnostics,
-  waits for `/proc/vpnhide_ctl` during late-start, formats text wire, and writes
-  `/proc/vpnhide_ctl`.
-- `vpnhide_kmod.ko`: kernel module binary.
+Earlier installations may still have a managed `vpnhide_zygisk_runtime`
+entry. Its [compatibility path](core-maintenance.md#managed-zygisk-companion)
+is separate from [normal switching](core-maintenance.md#conditional-zygisk-directory).
+Never infer hook activity from directory presence.
 
-### `/data/adb/modules/vpnhide_builtin/`
-
-Companion for the in-tree (`CONFIG_VPNHIDE=y`) kernel backend. The driver is
-compiled into the kernel, so this module carries no `.ko` — only the userspace
-activator. It shares `/proc/vpnhide_ctl` with the `.ko` and is mutually
-exclusive with it (the kernel either has the driver built in or loads the
-module); the `backend 0x4` line in the control status reply is what distinguishes
-the two.
-
-- `module.prop`: module metadata (`id=vpnhide_builtin`).
-- `post-fs-data.sh`: thin root-manager entrypoint that execs `activator boot-service`
-  (no `insmod` — the driver is already live if the kernel was built with it).
-- `service.sh`: re-runs `activator boot-service` in the background as a late retry.
-- `uninstall.sh`: thin uninstall entrypoint that execs `activator uninstall`.
-- `activator`: Rust bin that verifies `/proc/vpnhide_ctl` reports the built-in
-  backend (`0x4`), delivers the config snapshot, and records liveness in
-  `/data/adb/vpnhide_builtin/load_status`. No module is loaded.
-
-### `/data/adb/modules/vpnhide_kpm/`
-
-- `module.prop`: module metadata.
-- `post-fs-data.sh`: thin root-manager entrypoint that execs `activator boot-load`.
-- `service.sh`: starts `activator boot-service` in the background and returns
-  immediately to the root manager's sequential script runner.
-- `uninstall.sh`: thin uninstall entrypoint that execs `activator uninstall`.
-- `activator`: Rust bin that refuses to run when the `.ko` backend is present,
-  refuses unsupported kernel families before invoking KernelPatch,
-  owns load/config status and preserves the actual boot-only feature choice,
-  reads optional `/data/adb/vpnhide/superkey`, loads/configures KPM through
-  APatch/FolkPatch direct supercalls or KPatch-Next `kpatch kpm load` +
-  `kpatch kpm ctl0` (including the standalone KPatch-Next-Module CLI path).
-- `vpnhide.kpm`: KernelPatch module binary.
-
-### `/data/adb/modules/vpnhide_zygisk/`
-
-- `module.prop`: module metadata.
-- `customize.sh`: install hook that applies module file permissions.
-- `service.sh`: starts `activator boot-service` in the background and returns
-  immediately to the root manager's sequential script runner.
-- `uninstall.sh`: thin entrypoint that execs `activator uninstall`; canonical
-  config remains app-owned.
-- `activator`: Rust bin that writes the Zygisk runtime config.
-- `zygisk/arm64-v8a.so`: Rust cdylib injected into app processes.
-- `targets.txt`: runtime `vpnhide 2 config` text snapshot read through Zygisk's
-  module-dir fd. This is not persistent user config; it is regenerated by the
-  activator from canonical JSON.
-
-### `/data/adb/modules/vpnhide_ports/`
-
-- `module.prop`: module metadata.
-- `service.sh`: starts `activator boot-service` in the background and returns
-  immediately to the root manager's sequential script runner.
-- `activator`: Rust bin that reads canonical JSON, derives `ports: true`
-  packages, waits for netd, resolves UIDs, applies and later re-applies iptables
-  rules, and records the latest apply status under `/data/adb/vpnhide_ports/`.
-- `uninstall.sh`: thin entrypoint; the activator removes `vpnhide_out`,
-  `vpnhide_out6`, and portshide diagnostics.
-
-For all five module directories, the app checks the `activator` file itself in
-the shared root snapshot. An enabled installation with a missing or
-non-executable activator is a bundle-integrity failure even when an old runtime
-status file still exists.
+The in-tree (`CONFIG_VPNHIDE=y`) backend has no module: core adopts it when
+`/proc/vpnhide_ctl` reports backend `0x4`.
 
 ---
 
 ## 3. Persistent `/data/adb` State
 
-### `/data/adb/vpnhide_kmod/`
+### `/data/adb/vpnhide/core/`
+
+Mode `0700`, root-only. Journal, ownership markers, `core.log`, plus:
 
 | File | Format | Writer | Reader | Lifetime |
 |---|---|---|---|---|
-| `load_status` | `key=value`: timestamp, boot_id, uname_r, gki_variant, kmod_version, root_manager, kprobes, kretprobes, filesystem_hiding, filesystem_config_exit, filesystem_config_error, insmod_exit, loaded, insmod_stderr | kmod activator | app dashboard | overwritten each boot |
-| `load_dmesg` | filtered dmesg excerpt | kmod activator | app dashboard/debug export | overwritten each boot |
+| `operations.json` | Private journal schema 23. New commands omit the legacy edit field. Startup ownership and load budgets, manager transitions, grant evidence, backend preferences, maintenance, logging restoration and bounded receipts. | Core writer, atomic rename and directory sync | Recovery reads schemas 1–23. Earlier writers require the legacy edit field. Corruption or an unsupported version refuses mutation. | Preserved by reset. 64 terminal receipts plus pinned records. Expired unresolved effects retain holds and pending write evidence. See [retention](core-architecture.md#durability-and-recovery). |
+| `operations.json.lock` | permanent empty regular inode, mode `0600`, exclusive flock | core lifetime owner | another core refuses ownership before load/boot/bind | preserved by FullReset; never unlink a live lockfile |
+| `diagnostic-rules.json` | root-private bounded JSON with boot, network namespace and exact inert rule identities | Core applies atomic no-clobber publication with file and directory sync before netlink creation | Core checks both dump actors before exact deletion and after teardown | held until confirmed absent; another boot retires the intent without sending any deletions |
+| `diagnostic-ports.json` | root-private JSON with boot and network namespace identity | Core syncs before adding worker-UID rules in the dedicated `vpnhide_diag_ports` chain beneath `vpnhide_out` and `vpnhide_out6` | Core reads back both chains during cleanup and restart recovery | removed after confirmed same-namespace cleanup or on a different boot |
+| `install-handoff/intent.json`, `published.json`, `installer.lock` | immutable bounded JSON capture / completed companion readback (each at most2MiB), private permanent installer lock; directory0700 and capture files0600 | root-only incoming install helper, intent synced before atomic grant-free publication; never canonical/journal writer | new-boot existing writer checks actual incoming/running Core and active pair before inherited receipt; malformed or interrupted state refuses or permits readback only | preserved across updates/reset; never replay publication or erase ambiguous evidence |
+| `maintenance-packages/<sha256>.zip`, `copy-<operation>`, `staging.lock` | private authenticated ZIP cache (at most2 final packages, each256MiB), bounded inert temporary copies, permanent flock inode | Core replacement preparation outside writer; exclusive floor/staging leases and per-instance preparation permit | durable replacement executor through retained read-only FD; full ZIP and actual-byte checks | active/accepted package retained; only known inert prior ZIPs released with no retained work; no journal or user-config deletion |
+| `maintenance-floor.json` | private schema1 accepted replacement sequence/hash, at most1KiB | replacement command writer after durable admission and before dispatch, atomic file/parent sync | package preparation under its lease; malformed/unsafe state refuses rather than becoming zero | outside receipt pruning and replaceable modules; preserve across reset/update |
+| `maintenance-floor.lock` / `maintenance-floor.next` | private regular flock inode / bounded inert interrupted write | maintenance floor component | same component; unsafe leftovers refuse | lock inode persists; only safe regular temporary files are recovered under the lease |
+| `supervisor.lock` | permanent root-only regular inode and exclusive flock | service supervisor | duplicate service invocation refuses | supervisor lifetime; inode persists |
+| `manager-live-install.json` | root-private same-boot KernelSU install receipt with staged image identity, compatibility versions and previous update marker | root-only incoming install helper after continuity admission | supervisor rechecks manager completion and the staged image before a Builtin worker handoff | replaced on a later compatible install, ignored across boot |
+| `supervisor_status` | running/restarting/stopped status and retry delay | service supervisor | diagnostics/manual inspection | overwritten as worker lifecycle changes |
+| `native_boot.json` | JSON containing `status` (`NativeBootStatus` with `boot_id`) and optional `selection` | core, after the startup decision | historical debug output only. The private journal owns re-adoption. Read live delivery over RPC from Runtime. | replaced on the next boot's scan |
+| `export-staging/vpnhide-probe-*` | private 0700 directories with captured artifacts | root probe children only | root publication through pinned descriptors | removed on completion/error/timeout; interrupted directories removed at daemon startup under lifetime state locks |
+| `boot_status` | `key=value` boot pass report | core boot passes | debug export | overwritten each boot |
+| `boot_phase` | `boot_phase=service` | `vpnhide-core service` | debug export | overwritten each boot |
+| `logcat/session-<id>.log` | raw `logcat -b all -v threadtime` (0600) | core's logcat session child, through core (capped at 64 MiB / 30 min including suspend, using CLOCK_BOOTTIME) | core, which copies it to the app's export dir on Stop | kept until delivered: deleted on the app's ack, on discard, and by the next Start; kept across a core restart while undelivered |
+| `logcat/session.json` | serde JSON session record (0600): id, start, limits, end state, debug status and `delivered` | core, atomically with directory fsync | core at start (`recover`: end an unfinished session as `core_restarted`, release its generic lease, keep an undelivered recording) | latest session only; discard/next Start/delivered cleanup may delete it; the independent restoration obligation stays in `operations.json` |
 
-### `/data/adb/vpnhide_builtin/`
-
-| File | Format | Writer | Reader | Lifetime |
-|---|---|---|---|---|
-| `load_status` | `key=value`: timestamp, boot_id, uname_r, runtime=builtin, loaded, detail | built-in activator | app dashboard | overwritten each boot |
+The per-backend `load_status` / `load_dmesg` files (`/data/adb/vpnhide_kmod/`,
+`…_builtin/`, `…_kpm/`) are gone: a kmod load failure's insmod exit, stderr and
+matching kernel log lines live in `NativeBootOutcome::LoadFailed`.
 
 ### `/data/adb/vpnhide_kpm/`
 
 | File | Format | Writer | Reader | Lifetime |
 |---|---|---|---|---|
-| `load_status` | `key=value`: timestamp, boot_id, uname_r, runtime, loaded, filesystem_hiding, reason, detail | KPM activator | app dashboard | overwritten each boot |
-| `ctl.lock` | empty advisory-lock inode, mode `0600` | KPM activator | KPM activators serialize ctl0 config/status/stats calls with `flock` | while the module is installed; removed on uninstall |
-
-### `/data/adb/vpnhide_ports/`
-
-| File | Format | Writer | Reader | Lifetime |
-|---|---|---|---|---|
-| `load_status` | `key=value`: timestamp, boot_id, uname_r, runtime=ports, source, loaded, target_count, detail | ports activator | app dashboard/debug export | overwritten on every ports apply |
-| `load_log` | stdout/stderr excerpt from the latest ports apply | ports activator | debug export | overwritten on every ports apply |
+| `ctl.lock` | empty advisory-lock inode, mode `0600` | core | core serializes ctl0 config/status/stats calls with `flock` | while the module is installed |
 
 ### `/data/adb/vpnhide/superkey`
 
 - Format: APatch SuperKey as a plain text file with trailing newline.
 - Writer: VPN Hide Settings when `settings.rememberSuperkey` is enabled.
-- Reader: KPM activator.
+- Reader: core (KernelPatch authentication for the KPM).
 - Permissions: `0600 root:root`.
 - Lifetime: persistent, root-only, direct-encrypted storage readable at boot.
 
@@ -242,7 +188,7 @@ is exportable and readable by `system_server`.
   `broken_fields`) and `vpnhide 1 stats` sparse counters.
 - Writer: LSPosed hooks in `system_server`.
 - Reader: app dashboard via root snapshot.
-- Permissions: default root/system-server write behavior; app reads via `su`.
+- Permissions: default root/system-server write behavior; the app reads it through core's root snapshot.
 - Lifetime: per boot.
 
 `/data/system/vpnhide_hook_active` is the retired status-only marker. The Full
@@ -257,15 +203,16 @@ because it is the storage root for every layer.
 
 ### `/proc/vpnhide_ctl`
 
-Created by the `.ko` backend at module init. Mode `0600`, root-only.
+Created by kmod and Builtin at init. Mode `0600`, root-only.
 
 | Direction | Format | Writer/Reader |
 |---|---|---|
-| write | `vpnhide 2 config` text snapshot: `debug` + grouped `targets <hookmask> <uid>...` + `end` | kmod activator writes; kernel parses via shared protocol code |
-| read | `status` + `stats` text response | app/debug tooling reads |
+| write | `vpnhide 2 config` text snapshot: `debug` + grouped `targets <hookmask> <uid>...` + `end` | core writes; kernel parses via shared protocol code |
+| write | `vpnhide 3 raw` command (arm, activate, renew, revoke, status) | Core controls one diagnostic thread |
+| read | `status` + `raw-state` + `stats` text response | Core reads and validates |
 
 The state is in-kernel and per-boot. The proc write replaces the whole config,
-so activator delivers one bounded snapshot.
+so core delivers one bounded snapshot.
 
 ### `/proc/vpnhide_diag`
 
@@ -282,7 +229,7 @@ The debug bundle cats it verbatim into a `kmod_diag` section. No UI surface.
 
 ### KPM Supercall Channel
 
-No file or proc node. The KPM activator sends the same `vpnhide 2 config` text
+No file or proc node. Core sends the same `vpnhide 2 config` text
 wire through the KernelPatch KPM ctl0 supercall. On APatch/FolkPatch it invokes
 the supercall directly with the saved SuperKey when present, otherwise with the
 runtime's trusted `su` token when that grant is available. On KPatch-Next it
@@ -291,9 +238,14 @@ ctl0 request/response channel.
 
 ### Zygisk Module-Dir `targets.txt`
 
-`/data/adb/modules/vpnhide_zygisk/targets.txt` is the runtime text wire consumed
-through Zygisk's module-dir fd. It survives until module reinstall or the next
-activator write, but it is derived state, not user storage.
+Legacy `/data/adb/modules/vpnhide_zygisk/targets.txt` is derived compatibility
+state. The bundled contract uses a verified recipient and boot/operation/
+generation-bound authorization, with journaled publication/revocation. The
+writer reads the new policy back before returning the result of a Save.
+The regular observer can detect subsequent changes. A diagnostic worker
+is independent of both reads. Removing authorization does not unload
+existing process hooks. The [current writer](core-architecture.md#managed-lifecycle-writer)
+checks the managed recipient separately from the Core catalog.
 
 ---
 
@@ -342,14 +294,17 @@ Two chains in the filter/OUTPUT path:
 - `vpnhide_out` for IPv4 loopback.
 - `vpnhide_out6` for IPv6 loopback.
 
-Writer: ports Rust activator through `iptables-restore --noflush` and
-`ip6tables-restore --noflush`. The same activator writes
-`/data/adb/vpnhide_ports/load_status` and `load_log` after each apply attempt.
+Core uses `iptables-restore --noflush` and `ip6tables-restore --noflush`.
+[PortsRuntime](../crates/core-rpc/src/runtime.rs) owns the IPv4 and IPv6
+delivery states and attempt context. A specialized command may also retain
+its own historical family report. The root snapshot probe checks chain
+existence (`ports_chain`). Presence alone cannot confirm the current policy.
 
-Readers/checks: dashboard tests chain existence with `iptables -L vpnhide_out -n`.
-
-Lifetime: in-kernel, per-boot. The ports service reapplies rules after reboot,
-and the app reruns the ports activator on Save.
+The chains live in the kernel for the current boot. Core applies both families
+at startup and forces a second pass 30 seconds later. Save can skip each
+unchanged, confirmed family independently. A new UID, an observed rule loss
+or a changed recipient can require work without a Save. See
+[reconciliation](core-architecture.md#native-ownership).
 
 ---
 
@@ -362,7 +317,7 @@ An empty locale list follows the system; explicit choices are `en`, `ru`, and
 `zh-CN`. On Android 13+ the platform owns persistence and exposes the same
 choice in system app-language settings through `res/xml/locales_config.xml`.
 On Android 9–12 AppCompat's `autoStoreLocales` stores the choice in app-private
-storage. This preference never enters the root canonical config or activators.
+storage. This preference never enters the root canonical config or core.
 Activity recreation preserves saveable navigation state. Locale changes update
 Dashboard wording and diagnostic labels without invalidating root observations
 or requesting another diagnostic run.
@@ -393,7 +348,8 @@ Keys currently in use:
 - `help_collapsed_*: Boolean`: help accordions.
 
 `debug` / `debugSwitch` are not stored here anymore. Diagnostics and debug
-capture state comes from canonical JSON (`/data/system/vpnhide_config.json`).
+capture state comes from core's typed publication, durable leases and recorder
+session. Canonical JSON holds the effective runtime logging flags.
 
 Vector LSPosed redirects this storage to:
 
@@ -408,27 +364,35 @@ the app when Vector is active.
 
 `/data/user/0/dev.okhsunrog.vpnhide/files/vpnhide_zygisk_active`
 
-- Format: `key=value`: `version`, `boot_id`, `pid`, `timestamp`,
+- Format: `key=value`: `authorization_generation`, `version`, `boot_id`, `pid`, `timestamp`,
   `requested_hooks`, `installed_hooks`, and optional `filesystem_error`.
 - Writer: Zygisk module when the current forked target process is the VPN Hide
   app. This is canonical/native self-targeting for the heartbeat, not LSPosed
   module scope.
-- Reader: app root snapshot/dashboard/startup cleanup.
+- Reader: app root snapshot, debug export and startup cleanup.
 - Lifetime: per app launch, stale records removed when boot_id changes.
 
-`/data/user/0/dev.okhsunrog.vpnhide/files/vhhelper-<sha256>`
+`/data/user_de/0/dev.okhsunrog.vpnhide/cache/vpnhide_zygisk_active`
 
-- Format: immutable executable Rust helper extracted from the APK asset.
-- Writer/reader: the app creates it once per content digest; root diagnostics use the
-  shared immutable staging builder to copy it to
-  `/data/local/tmp/vpnhide-vhhelper-<sha256>` for root-differential checks and KPM
-  enumeration through either KPatch-Next or APatch/FolkPatch.
-- Lifetime: app-private and retained across launches. Staged copies are immutable
-  and may remain after an app update so a supervisor can finish using its inode.
+- The dedicated Zygisk self-test process writes its own one-shot report to
+  device-protected cache. Its APK-side Rust client consumes it during the
+  existing worker submission. The reader checks boot, PID and process start
+  ticks. An interrupted run cannot lend its report to another process.
+- Same hook fields plus `start_ticks`. A failed installation reports zero
+  installed bits. The [retained report](diagnostics.md#dashboard) contains the
+  group masks and policy generation. No raw error text is sent to Core.
+
+Root-differential checks (ground truth, per-app VPN state) run inside core
+(`collect_diagnostics` probes `GroundTruthChecks`, `AppVpnState`); a live KPM is
+identified by core's boot selection, not by a KPM listing. The 1.x `vhhelper`
+staged into `/data/local/tmp` is gone.
 
 ### `cacheDir`
 
-Used for temporary debug/export files and a copied read-only LSPosed config DB:
+Used for temporary debug/export files (core writes oversized probe outputs,
+kernel images and the finished `logcat-session-<id>.txt` into the app's export dir,
+owned by the app) and a copied read-only
+LSPosed config DB:
 `vpnhide_lspd_modules_config.db` plus optional WAL/SHM sidecars. These are
 deleted after use.
 
@@ -444,62 +408,36 @@ deleted after use.
 | `/proc/sys/kernel/random/boot_id` | kernel | Freshness checks for per-boot records |
 | `/proc/version`, `/proc/modules`, `/proc/config.gz` | kernel | kmod diagnostics |
 | `/proc/net/{route,ipv6_route,if_inet6,tcp,tcp6,udp,udp6,dev,fib_trie}` | kernel | diagnostics and native hiding vectors |
-| `/sys/class/net/`, `/sys/class/net/<iface>/operstate` | kernel | VPN-active detection |
+| `/sys/class/net/`, `/sys/class/net/<iface>/operstate` | kernel | native fixtures/hook vectors and explicit forensic observations; no Dashboard VPN gate |
 
 ---
 
 ## 10. Boot-Time Sequence
 
 ```text
-post-fs-data:
-  kmod post-fs-data
-    -> exec activator boot-load
-    -> activator reads filesystem_iface_paths from canonical JSON
-    -> activator runs bounded insmod ... filesystem_hiding=0|1
-    -> activator writes /data/adb/vpnhide_kmod/load_status and load_dmesg
-  KPM post-fs-data
-    -> exec activator boot-load
-    -> activator refuses if .ko module is installed+enabled
-    -> activator reads filesystem_iface_paths from canonical JSON
-    -> keyless KPatch-Next: activator validates uname major.minor, then loads
-       vpnhide.kpm with filesystem_hiding=1 when enabled (no load arg otherwise)
-    -> APatch/FolkPatch: defer to service activator; service tries saved key,
-       then trusted su token, and uses the same optional KPM load arg; without
-       either credential it writes awaiting_superkey
-
-service:
-  kmod / built-in / KPM / Zygisk service.sh
-    -> start that module's activator boot-service in the background and return
-    -> built-in activator refuses unless /proc/vpnhide_ctl reports backend 0x4,
-       then delivers the config over the same channel as kmod and writes
-       /data/adb/vpnhide_builtin/load_status
-    -> KPM activator rejects unsupported kernels before waiting for PackageManager
-    -> activator waits for PackageManager to expose dev.okhsunrog.vpnhide
-    -> kmod activator also waits for /proc/vpnhide_ctl
-    -> KPM activator uses saved APatch SuperKey or trusted su token when present
-    -> activator reads canonical JSON and writes exactly one native channel
-  ports service.sh
-    -> start ports activator boot-service in the background and return
-    -> activator waits for netd baseline
-    -> activator waits for PackageManager readiness and applies iptables from canonical JSON
-    -> activator repeats the idempotent apply after 30 seconds
+Core service:
+  establish production paths and lifetime locks
+  load/reconcile canonical policy and private journal
+  serve app socket independently of slow PackageManager readiness
+  prepare verified catalog + UID inventory + full policy outside writer
+  writer syncs exact attempt intent before any effect
+  execute/reconcile bounded attempt; Unknown retains holds
+  confirm terminal evidence before publishing readiness
+  apply independent Ports work after its own readiness
+  monitor backend facts and own bounded autonomous diagnostics
 
 system_server:
-  HookEntry.handleLoadPackage
-    -> install hooks
-    -> write /data/system/vpnhide_lsposed_state
-    -> watch canonical JSON
+  install LSPosed hooks and report actual installed scope
+  self-read canonical JSON + packages.list without PackageManager re-entry
 
-zygote app fork:
-  zygisk on_load
-    -> read module-dir targets.txt text wire
-  zygisk post_app_specialize
-    -> if target: install selected libc hooks; filesystem_iface_paths is
-       projected only when the canonical optional feature is enabled
-    -> install the optional filesystem aliases atomically; omit bit 27 from
-       installed_hooks on failure without disabling the base network hooks
-    -> if target process is VPN Hide app: write filesDir/vpnhide_zygisk_active
+Zygisk (when a supported discovery/authorization path exists):
+  Core validates the installed libraries and recipient before publishing
+  verify exact current boot/operation/policy authorization before target hooks
+  non-target and server callbacks retire the library
+  self-test a fresh process after publication; old hooks may outlive revoked authority
+
 ```
+
 
 ---
 
@@ -508,11 +446,38 @@ zygote app fork:
 | Lifetime | Examples |
 |---|---|
 | In-kernel per boot | `/proc/vpnhide_ctl` state, KPM in-kernel state, iptables chains |
-| Per boot / last apply files | `/data/adb/vpnhide_kmod/load_status`, `/data/adb/vpnhide_kmod/load_dmesg`, `/data/adb/vpnhide_builtin/load_status`, `/data/adb/vpnhide_kpm/load_status`, `/data/adb/vpnhide_ports/load_status`, `/data/adb/vpnhide_ports/load_log`, `/data/system/vpnhide_lsposed_state` |
-| Per app launch | `filesDir/vpnhide_zygisk_active`, content-addressed `filesDir/vhhelper-<sha256>` |
+| Per boot / last apply files | `/data/adb/vpnhide/core/native_boot.json`, `/data/adb/vpnhide/core/boot_status`, `/data/system/vpnhide_lsposed_state` |
+| Per app launch | `filesDir/vpnhide_zygisk_active` |
 | Persistent root-managed | `/data/system/vpnhide_config.json`, `/data/adb/vpnhide/superkey` |
-| Module-dir derived state | `/data/adb/modules/vpnhide_zygisk/targets.txt` |
-| Removed on module uninstall | `/data/adb/vpnhide_kmod/`, `/data/adb/vpnhide_builtin/`, `/data/adb/vpnhide_kpm/`, `/data/adb/vpnhide_ports/` when empty after deleting module-specific files |
-| Removed on pre-1.0 config import (or Full Reset) | the import inputs in section 1, plus `/data/adb/vpnhide_zygisk/`, `/data/adb/vpnhide_lsposed/` |
+| Module-dir derived state | Bound Zygisk authorization; legacy targets file only in compatibility layouts |
+| Compatibility leftovers | Only explicit verified cleanup; no speculative next-boot deletion of a removed module's state |
+| Source-bound import cleanup | Inputs in section1 are archived with verified identity; incomplete/changed sources remain. FullReset preserves Core journal/retention |
 | Wiped on module reinstall | files under `/data/adb/modules/vpnhide_*/` |
 | Wiped on app reinstall | app SharedPreferences (except Vector redirects the physical path under `/data/misc/<uuid>/prefs/`) and the `ui_settings` DataStore |
+
+Core owns temporary diagnostic resources and verifies teardown. A managed
+TUN has a descriptor and a session-bound identity. Never remove an interface
+by name alone. Address, route, rule, framework and Ports fixtures have their
+own controls. Preserve pending cleanup across interruption where required.
+Run evidence is in memory and expires with the Core epoch. The Android worker
+performs bounded unprivileged observations. See the [collector map](diagnostics.md)
+for the current split between processes.
+
+`/data/adb/vpnhide/core/maintenance/<operation-id>/` is private persistent source
+retention outside replaceable module directories. The legacy maintenance executor
+creates exclusive `*.snapshot` files from verified source bytes, fsyncs them, then
+moves the bound original inode to `*.retired` with no-replace rename and verifies
+its identity/content. The retired inode is retained, so a legacy process still
+holding it cannot lose later writes. Source/destination symlinks are refused;
+changed sources are preserved/restored without overwriting a new original path.
+The journal stores source identity, plan and cleanup results. Older readers
+must not reset native attempt limits, exposure or holds. Interrupted cleanup stays Unknown and is never replayed.
+FullReset preserves this Core state/retention directory alongside the journal.
+Explicit removal erases it after reset and manager marking. Ordinary removal of
+the ZIP alone preserves both.
+
+The APK replacement document adapter writes only its app-private
+`files/core-maintenance/<signed-hash>.zip`, using a bounded temporary copy and
+atomic rename. Accepted or definitively refused submissions release this input;
+unknown submissions retain it and query the same operation ID. Core executes only
+its independently verified private copy, never this app-writable source path.

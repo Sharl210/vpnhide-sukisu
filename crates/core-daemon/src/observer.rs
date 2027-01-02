@@ -1,0 +1,208 @@
+//! Live native-backend observation. Autonomous diagnostics owns its fixtures;
+//! no foreign VPN presence or app split-tunnel membership is observed here.
+use crate::{CoreState, backend::BackendObservation};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub(crate) const OBSERVATION_INTERVAL: Duration = Duration::from_secs(30);
+
+/// A superseded observation has not established anything about the new
+/// owner. Wait for the writer to finish instead of sleeping a full interval.
+enum Refresh {
+    Sampled(Option<vpnhide_core_rpc::NativeBackend>),
+    Superseded,
+}
+
+impl Refresh {
+    fn ready(&self, current: &vpnhide_core_rpc::StateSnapshot) -> bool {
+        !current.runtime.applying()
+            && current.operations_in_flight.is_empty()
+            && match self {
+                Self::Superseded => true,
+                Self::Sampled(owner) => *owner != current.runtime.native.selected(),
+            }
+    }
+}
+
+async fn refresh_backend(state: &Arc<CoreState>) -> Refresh {
+    use crate::{activation, backend};
+    use std::path::Path;
+    // Only this source owns live/installed evidence. Boot decision and delivery
+    // receipts remain with their owner. A busy KPM read leaves the kernel
+    // observation intact and cannot clear a previously confirmed conflict.
+    refresh_zygisk_lifecycle(state).await;
+    let (revision, before) = state
+        .publisher
+        .inspect(|s| (s.config_revision, s.runtime.native.clone()));
+    let mut refresh = Refresh::Sampled(before.selected());
+    let ctl = activation::kmod_ctl_path_from_env()
+        .unwrap_or_else(|| Path::new("/proc/vpnhide_ctl").to_path_buf());
+    let modules = backend::kernel_modules_from_env();
+    let kpm = backend::kpm_lock_from_env();
+    let owner = state.clone();
+    let observed = tokio::task::spawn_blocking(move || {
+        owner.while_installed(|| {
+            backend::detect_managed(
+                &ctl,
+                modules
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(backend::MODULES_ROOT)),
+                kpm.as_deref(),
+            )
+        })
+    })
+    .await;
+    let Ok(Some(observed)) = observed else {
+        return refresh;
+    };
+    state.publisher.update_if_changed(|snapshot| {
+        // A delivery/boot transition after the read started supersedes this sample.
+        let current = &snapshot.runtime.native;
+        if snapshot.config_revision != revision
+            || current.boot != before.boot
+            || current.binding != before.binding
+            || current.policy() == vpnhide_core_rpc::ApplyState::Applying
+        {
+            refresh = Refresh::Superseded;
+            return false;
+        }
+        merge_backend_observation(&mut snapshot.runtime.native, observed)
+    });
+    refresh
+}
+
+async fn refresh_zygisk_lifecycle(state: &Arc<CoreState>) {
+    let state = state.clone();
+    let _ = tokio::task::spawn_blocking(move || state.refresh_zygisk_lifecycle()).await;
+}
+
+fn merge_backend_observation(
+    current: &mut vpnhide_core_rpc::NativeRuntime,
+    observation: BackendObservation,
+) -> bool {
+    let mut observed = observation.status;
+    if current.observation.conflict() && !observation.conflict_excluded && !observed.conflict() {
+        crate::backend::mark_runtime_conflict(&mut observed);
+    }
+    current.observe(observed)
+}
+
+/// Refresh current backend evidence independently of foreign network state.
+pub async fn supervise(state: Arc<CoreState>) {
+    let mut watch = crate::runtime::RuntimeWatch::default();
+    let mut publications = state.publisher.subscribe();
+    while !state.retired() {
+        let refresh = refresh_backend(&state).await;
+        let worker = state.clone();
+        watch = tokio::task::spawn_blocking(move || {
+            if let Some(before) = worker.watch_input() {
+                let mut next = watch.clone();
+                let changes = next.sample(&before);
+                if worker.reconcile_observation(before, changes).is_ok() {
+                    return next;
+                }
+            }
+            watch
+        })
+        .await
+        .unwrap_or_default();
+        // The channel also checks its current value. Settlement cannot be
+        // lost between rejecting the sample and registering this wait.
+        let _ = tokio::time::timeout(
+            OBSERVATION_INTERVAL,
+            publications.wait_for(|p| refresh.ready(&p.snapshot)),
+        )
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn runtime_observation_preserves_boot_and_delivery_evidence() {
+        use vpnhide_core_rpc::{
+            NativeBackend, NativeBootOutcome, NativeBootStatus, NativeObservation,
+            ObservationFreshness, SelectionMode, ZygiskTargets,
+        };
+        let boot = NativeBootStatus {
+            selection_evidence: None,
+            selection_conflict: None,
+            boot_id: "boot-before-observation".into(),
+            decided_epoch: 7,
+            decided_at_ms: 1,
+            updated_at_ms: 2,
+            outcome: NativeBootOutcome::Selected {
+                backend: NativeBackend::Kpm,
+                mode: SelectionMode::Loaded,
+                filesystem_hiding: Some(true),
+            },
+            installed: vec![NativeBackend::Kpm],
+            live: vec![NativeBackend::Kpm],
+            staged: vec![],
+            kmod: None,
+            zygisk_targets: ZygiskTargets::Retired,
+            obsolete_modules: vec![],
+        };
+        let mut native = vpnhide_core_rpc::NativeRuntime {
+            boot: Some(boot.clone()),
+            observation: NativeObservation {
+                owner: vpnhide_core_rpc::ObservedOwner::KpmWithoutTelemetry,
+                ..Default::default()
+            },
+            ..crate::native_status::selected_fixture(NativeBackend::Kpm)
+        };
+        let observed = || BackendObservation {
+            status: NativeObservation {
+                installed: vec![NativeBackend::Kpm],
+                owner: vpnhide_core_rpc::ObservedOwner::KpmUnavailable,
+                ..Default::default()
+            },
+            conflict_excluded: false,
+        };
+        assert!(merge_backend_observation(&mut native, observed()));
+        assert_eq!(native.observation.current(), None);
+        assert_eq!(
+            native.observation.freshness(),
+            ObservationFreshness::Unknown
+        );
+        assert!(!merge_backend_observation(&mut native, observed()));
+        assert_eq!(native.boot, Some(boot));
+        assert_eq!(native.selected(), Some(NativeBackend::Kpm));
+        assert_eq!(native.applied(), Some(NativeBackend::Kpm));
+    }
+
+    #[test]
+    fn a_confirmed_conflict_requires_positive_evidence_to_clear() {
+        use vpnhide_core_rpc::{NativeBackend, NativeObservation};
+        let mut current = vpnhide_core_rpc::NativeRuntime::default();
+        crate::backend::mark_runtime_conflict(&mut current.observation);
+        let observed = |error, conflict_excluded| BackendObservation {
+            status: NativeObservation {
+                owner: vpnhide_core_rpc::ObservedOwner::Live(
+                    vpnhide_core_rpc::NativeRuntimeStatus {
+                        backend: NativeBackend::Builtin,
+                        kernel_version: 1,
+                        installed_hooks: 3,
+                        status_error: 0,
+                    },
+                ),
+                kpm_observation_error: error,
+                ..Default::default()
+            },
+            conflict_excluded,
+        };
+        assert!(merge_backend_observation(
+            &mut current,
+            observed(Some("KPM unreadable".into()), false)
+        ));
+        assert!(current.observation.conflict());
+        assert_eq!(current.observation.current(), None);
+        assert!(merge_backend_observation(
+            &mut current,
+            observed(None, true)
+        ));
+        assert!(!current.observation.conflict());
+        assert_eq!(current.observation.current(), Some(NativeBackend::Builtin));
+    }
+}

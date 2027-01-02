@@ -1,354 +1,333 @@
-# Diagnostics — how VPN Hide self-tests hiding and attributes the result
+# Autonomous diagnostics
 
-This is the **self-diagnosis** model: how the app checks that hiding actually
-works for its own process and honestly reports *who* hid the VPN on each vector.
-For the hiding side (which backend covers which detection vector) see
-[detection-vectors.md](detection-vectors.md); for the app↔backend wire see
-[protocol.md](protocol.md).
+**Implementation reference** for [diagnostic contract 17](../crates/diagnostic-model/src/run.rs).
+The [Core publication](core-architecture.md#current-delivery-and-remaining-dependencies)
+supplies current Native and Ports states independently of retained commands.
+The [product decision](rfcs/0008-self-test-and-dashboard.md) also describes changes
+still to make. See [remaining work](../ROADMAP.md#diagnostic-self-test-simplification).
+The [December engineering snapshot](archive/2026-12-15-diagnostics.md) retains
+earlier fixture details, measurements, limitations and section anchors.
 
-For the baseline execution states, screen/export dependencies, historical decisions
-and the semantic questions that motivated the redesign, see the
-[diagnostics state analysis](notes/diagnostics-state-analysis.md). The replacement is
-specified in the [app state transition contract](notes/app-state-transitions.md):
-diagnostic execution and operation impacts (§7), the presentation, the Situation
-and the Dashboard projection (§8) and capture through the run coordinator (§9)
-are implemented; only the §9 capture machine (reservation, cancellation,
-packaging) is not. How each stage got there is in the
-[contract's implementation history](notes/app-state-transitions-history.md).
+## Evidence and ownership
 
-The [observation coordinator](observation-coordinator.md) owns cache refreshes,
-and a process-owned `DiagnosticRunCoordinator` behind `DiagnosticsCache` owns
-suite execution: each run is an identified, immutable attempt that survives
-screen changes and Activity recreation, a retry is a new run, and a run records
-its measurement context (process, self configuration, VPN routing, coverage) at
-start and end. The Dashboard's tiles are projected from the same presentation the
-hero classifies, on every change of it, so they cannot lag behind a run. A user
-retry (`retryDiagnosticsAndDashboard`, the one explicit entry point) refreshes
-the app-VPN observation, queues one explicit diagnostic run and re-reads the
-Dashboard's root facts; no cache refresh requests a run on its own. Measurement
-classification and the completed-run retention policy below are unchanged.
+[Core](../crates/core-daemon/src/autonomous/coordinator.rs) owns admission,
+fixtures, worker identity, deadlines, evaluation, cleanup, retries and publication.
+When Core boots before the APK, Android can create its data directory
+before the diagnostic service is registered. The monitor waits for the
+directory. When Native resolves packages, the UID for VPN Hide in Android
+user 0 must match the directory owner before the test can start. The
+coordinator reuses the inventory from the normal policy pass. Waiting
+consumes no attempt. A changed worker UID invalidates the previous
+measurement, while an unrelated package change does not. Delivery and
+worker failures remain visible.
 
-Devices this was validated on: Pixel 4a (sunfish, Magisk, 4.14, kmod/KPM/Zygisk),
-Pixel 8 Pro (husky, KernelSU-Next, GKI 6.1, KPM), and an Android 13 Zygisk device.
+The app renders a retained assessment and can explicitly request Retry. Opening
+a screen, a state read, Agent Bridge inspection or an export does not start a
+suite. A real VPN, external connectivity and the APK's split-tunnel membership
+are not prerequisites. Network facts in a debug capture have a different purpose.
 
-## 1. The problem it solves
+The existing monitor defers the first automatic measurement until Android
+reports `sys.boot_completed=1`. Manual requests during startup return Busy.
+[Android publishes DeviceIdleController](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java#2695)
+before connecting it to ActivityManager and BatteryStats. Waiting only for the
+Binder service can therefore leave an incomplete temporary exemption when
+[the first battery event fails](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/apex/jobscheduler/service/java/com/android/server/DeviceIdleController.java#3293).
+The [launcher](../crates/core-daemon/src/autonomous/android_worker.rs)
+checks readiness before issuing any command. Only the self-test starts
+the Android worker. The temporary exemption request, service
+dispatch and worker readiness share the remaining 30-second startup budget.
+The temporary exemption itself stays at five seconds. Kernel backend startup
+and Zygisk policy delivery need no Android worker. Opening the APK and changing its split-tunnel
+membership do not trigger the run.
 
-A check result used to be a single tri-state boolean that conflated three unrelated
-meanings of "pass": (a) the backend hid the VPN, (b) SELinux denied the probe
-(EACCES), (c) there was nothing to leak on that surface. Counting all "passes" as
-backend wins made an *installed-but-inactive* backend read as "Partial" (its
-SELinux-blocked reads counted as passes) and a mostly-working Java layer read as
-"Not working" (any one failing probe painted the whole layer red).
+[Coverage](../crates/diagnostic-model/src/coverage.rs) derives expected readers
+from the selected family, framework expectation, SDK and optional filesystem
+setting. A typical combined plan has 11 native groups, eight framework groups
+and Ports. The optional filesystem setting adds two native groups. Platform
+and backend exclusions change the denominator. Unknown evidence cannot shrink
+it. Expected evidence, actual hook masks and reported observations are distinct.
 
-## 2. Root-differential — the reliable classifier
+[Assessment](../crates/diagnostic-model/src/assessment.rs) produces a typed
+outcome per row. `Leaked` takes precedence for covered readers. Missing evidence
+is `Unverified` with a reason. `OutsideScope` and `NotApplicable` remain in
+the report and are excluded from the verdict. All expected rows must be `Proven` with at least
+one expected row. Run phase, freshness and cleanup remain separate. A completed
+framework-only subset does not establish full product readiness.
 
-A clean probe result is ambiguous on its own: hook-suppressed and nothing-to-leak
-look identical. Root (uid 0) is **not** a hook target, so a privileged read is the
-ground truth for "what is actually on this surface". The app runs each native probe
-twice — **in-process** (its own uid + SELinux domain + hooks) and **as root** — and
-diffs them:
+The APK omits only whole checks excluded as `FeatureDisabled` from the
+visible list. It groups other exclusions by reason. When all counted checks
+pass but Java or Native is missing, the summary retains the count and names
+the missing component in a warning. A partly
+excluded reader stays on its scored check. Only a
+`Proven` row with `android_access_denied` says “Protected by Android”.
+An unverified denial still says “Could not verify”. Tap a row for the
+observation, result, relevant action and an offline guide link. Both
+Dashboard and Settings use the same screen. Opening a row or help does
+not request another measurement. The diagnostic export retains the original
+typed outcomes, reasons and coverage.
 
-| root sees | app read | → outcome |
-|---|---|---|
-| nothing | — | **NothingToLeak** (empty ground truth wins, even over EACCES) |
-| VPN | EACCES | **HiddenBySelinux** |
-| VPN | ok, clean | **HiddenByBackend** |
-| — | app saw VPN | **Leak** |
+While path hiding awaits activation, a run whose only leaks are the two
+folder checks keeps those results and points to the required reboot.
+The same condition as on the Dashboard controls the guidance. A different
+missing hook or unrelated leak remains visible.
 
-Priority: an empty ground truth is checked **before** EACCES — if root sees nothing,
-the SELinux block is moot, it is simply nothing-to-leak.
+The ioctl address check compares the announced size with the returned
+list. When a covered reader exposes a larger size while its list passes,
+the APK explains the discrepancy on that row. The report already retains
+the separate `ifconf_size` and `ifconf_data` outcomes by reader. The message
+does not imply that a VPN address appeared in the list.
 
-**Ground truth is the same Rust probe binary run as root**, not shell `ip`/`cat`.
-`GroundTruthProbe` extracts `vhhelper` from the APK, stages its immutable
-content-addressed copy to `/data/local/tmp`,
-and execs it via `su`; it emits the same JSON as the in-process JNI path
-(`run_all_json`), so the two views are directly comparable per check id. (This
-replaced an earlier gobley/UniFFI binding — the whole native surface is now one
-JSON-returning function built with plain cargo-ndk.)
+## Dashboard
 
-The same Rust executable also has a read-only `observe kpm-list` mode used by
-the dashboard's installation-integrity check. The helper owns both runtime
-paths: it invokes `kpatch kpm list` when the KPatch-Next CLI is present and
-otherwise tries the APatch/FolkPatch list supercall. The root snapshot shell
-only stages and invokes the helper; it does not parse module names or construct
-the observation JSON. This detects a runtime-loaded `vpnhide` KPM when the
-`/data/adb/modules/vpnhide_kpm` flashable module is absent. That combination
-indicates that the user loaded or embedded the inner `vpnhide.kpm` file without
-installing the complete `vpnhide-kpm.zip`; the app explains that the raw file
-lacks the activator, boot scripts, and config delivery, then directs the user to
-remove the raw KPM, install the ZIP through the root manager's Modules screen,
-and reboot. APatch authentication uses the saved root-only SuperKey or its
-trusted `su` token; the probe never prints either credential.
+The summary uses the current assessment and matching component information.
+While a connected Core has yet to publish its first run (`NoRun`), a ready
+setup shows a neutral waiting message. The progress indicator starts when a
+run is active. Setup errors and required restarts take priority. Interrupted
+checks and stale results still carry no confirmation.
+Its Checks row counts verified results out of applicable checks. Open it for
+the existing details and explicit Retry. For ready components the Java and Core
+tiles show the framework and Native verdicts respectively. Both use the same
+row reduction as the overall verdict, restricted to their own checks. Ports
+contributes to the overall result only. Component setup, pending restart and
+delivery problems remain visible. A complete self-test on a subset does
+not override a missing layer, failed delivery or pending setup.
+When the kernel reports that path hiding is waiting for a reboot, the heading,
+Core tile and tally use warning colors. During activation this can explain
+leaks only in `SysInterfaces` and `Filesystem`. Any additional leak retains
+its normal priority. Details, reports and the actual counts stay unchanged.
+When no user target is selected, successful setup prompts the user to choose
+apps in Hiding. VPN Hide's diagnostic target is excluded.
 
-### Helper observation envelope
+The Android worker includes an optional Zygisk
+heartbeat in the existing Native report. The [private cache entry](state.md#filesdir)
+belongs to one process. Core retains the observation with the run even if a
+later collector fails. It never uses this report for activation, authorization,
+coverage or row verdicts. No app waits for Core to accept a heartbeat.
 
-`vhhelper` and the JNI library share a small app/helper response contract. Every
-observation is one JSON object with `version: 1`, a `kind` (`checks`,
-`app_vpn_state`, legacy `routing`, or `kpm_list`) and a `status` (`ok` or
-`error`). Successful responses carry a
-typed `data` value:
+| `run.zygisk` | Interpretation |
+|---|---|
+| Absent or null | No observation, e.g. kernel backend, old RPC54 worker or worker startup failed. |
+| `missing` | Worker submitted measurements without a matching heartbeat. Suggest checking provider compatibility only with a current Native leak. |
+| `failed` | Hook installation reported failure. Show the setup error separately from the measurements. |
+| `partial` / `installed` | Requested vs installed group masks and the policy generation read at process startup. Technical details alone do not change a passing test. A leak still needs investigation. |
 
-```json
-{"version":1,"kind":"checks","status":"ok","data":[{"id":"...","status":"pass","detail":"..."}]}
-{"version":1,"kind":"app_vpn_state","status":"ok","data":{"uid":10042,"state":"routed","session":"framework:143:tun0","interfaces":["tun0"],"method":"uid_rule","detail":"uid_in_vpn_table"}}
-{"version":1,"kind":"routing","status":"ok","data":{"uid":10042,"routed":null,"detail":"netlink unavailable"}}
-{"version":1,"kind":"kpm_list","status":"ok","data":{"available":true,"modules":[]}}
-```
+The masks describe hook groups. An absent report alone cannot identify a
+broken provider. Neither report describes other running apps.
 
-An unavailable root/runtime observation is an error object such as
-`{"version":1,"kind":"kpm_list","status":"error","error":"unavailable"}`.
-KernelPatch and KPatch-Next produce an empty buffer or module names separated by
-newlines. The helper also reads `kpm num` through the same runtime and requires
-the parsed name count to match. A successful command with any other output, a
-truncated/full buffer, a count mismatch, invalid UTF-8, an unsafe/numeric name,
-a blank record, or a duplicate name is
-`{"version":1,"kind":"kpm_list","status":"error","error":"malformed"}`;
-it is never interpreted as an empty list.
-For the direct APatch supercall path, a successful zero module count returns an
-empty observation without calling the list operation: older KernelPatch versions
-leave the kernel list buffer uninitialized when there are no modules. This is an
-observation at count time, not an atomic count/list snapshot.
-The app treats malformed/truncated JSON, an unsupported version, a wrong kind
-and unknown status/error codes as unusable observations; none can become a
-clean check or a false routing result. A valid empty KPM list (`available: true,
-modules: []`) remains distinct from unavailable and malformed output. KPM credentials and tool
-diagnostics never enter this stdout envelope.
+A current Native leak with a missing worker report and a passing, active
+Java layer points to the app process. System hooks can work independently.
+The optional root snapshot flag `rezygisk_515_android17` narrows the advice
+to the [observed combination](archive/2026-12-29-android-qualification.md#provider-differences)
+of SDK 37 and installed ReZygisk versionCode 515. Disabled, removed or
+staged modules are ineligible for that hint. Module metadata does not
+establish which library ran. No version changes activation or the verdict.
 
-## 3. Per-check outcome (`CheckOutcome`)
+## Implemented scope and remaining implementation
 
-`Leak` · `HiddenByBackend` · `HiddenBySelinux` · `NothingToLeak` ·
-`NotMeasured(reason)`. Wire/log tokens: `leak`, `hidden_backend`, `hidden_selinux`,
-`nothing_to_leak`, `not_measured_no_network`, `not_measured_no_ground_truth`,
-`not_measured_unknown_native_status`.
+| Path | Current observations and limitations |
+|---|---|
+| kmod and Builtin | Root establishes the owned fixtures. A [Core child](../crates/core-daemon/src/autonomous/kernel_worker.rs) uses the VPN Hide UID with no Linux capabilities and checks both the VPN fixture and the ordinary twin. It can run in a different SELinux domain from an ordinary app. No duplicate Android native collection. |
+| KPM | Core uses the same TUN twin and kernel collector as kmod and Builtin. |
+| Zygisk | The Android worker reads the VPN fixture and its ordinary twin on the same admitted collector thread. Direct syscalls stay outside Zygisk's libc coverage. An older worker can still report an exposure without the second reading. |
+| Java / Apps | A dedicated Android process observes bounded framework stimuli including network queries, callbacks, PendingIntent and package visibility. Keep Prepared, Raw, Protected and Revoked phases independent of the kernel collector. |
+| Ports | Core and the Android worker use controlled local endpoints and temporary rules even without user-selected Ports targets. See [scoped Ports evidence](#scoped-ports-evidence). |
 
-The Rust probe reports `Pass` / `Fail` / `SelinuxBlocked` (EACCES/EPERM, no longer
-folded into `Pass`) / `NetworkBlocked` (ECONNREFUSED from `socket()` — no network
-permission). Native checks classify via the root differential above. **Java** checks
-have no root differential (framework IPC), so they are binary — clean ⟹
-`HiddenByBackend`, dirty ⟹ `Leak` — which is honest only because the self-in-tunnel
-gate (§5) guarantees a VPN artifact was present to hide.
+The socket binding check can confirm an Android restriction under
+[0008](rfcs/0008-self-test-and-dashboard.md#per-check-decisions). Some versions
+of Android's networking module reject the socket option for application UIDs.
+Both libc and direct calls in the assigned collector must return `EPERM` from
+`setsockopt` for the VPN TUN, its ordinary twin and loopback. Each socket must
+read back unbound before and after. Root must still bind to the fixtures and
+pass the normal controls, including teardown. The result is `Proven` with
+`android_access_denied`. It establishes that the app cannot use this signal.
+It does not establish that a backend intercepted the request. An observed
+binding leak wins, and a missing readback or a partial denial remains unverified.
 
-## 4. Layer status & verdict (dashboard tiles)
+If this is the only hook missing from KPM, the Core card omits its warning
+while the current, finished test confirms this restriction. Statistics and
+exports still report the partial installation. A stale or missing result
+cannot dismiss the warning.
 
-The tiles are one input to the hero, not the hero: its colour, title, subtitle and
-the prompt under it are decided from the one `Situation` every surface renders
-(`situation()` in `diagnostics/SituationData.kt`, worded by `heroVisual`; see the
-transition contract §8). A `LayerStatus` only ranks a `Measured` situation.
+In the Zygisk app worker, GETLINK requires two permission denials at send
+time. For `/proc/net/dev` and `/proc/net/if_inet6`, both reads must be denied
+on both interfaces' samples. For `/proc/net/route` and `/proc/net/ipv6_route`,
+the two independent opens through libc and the direct reader form the control.
+Only an access denial at open or before reading any bytes qualifies. Core
+checks the positive and negative fixture observations, both IP families
+where applicable and teardown. The worker pair must match the measured
+backend. A successful row explains the Android restriction. It cannot
+attribute that restriction to a kernel filter or to SELinux specifically.
+Denied reads in a Core child, generic errors and timeouts cannot satisfy this
+rule. The older RPC field name `raw` identifies the comparison sample on
+the wire. Neither app sample disables filtering.
 
-Each dashboard tile is a `LayerStatus`: `Absent` (no module installed) · `Inactive`
-(installed, not loaded this boot) · `Active(hidden, leaks)`. Presence is decided
-**before** the checks, so an unloaded backend can never render a verdict — it just
-reads "not active" (this is the type-level fix for the old "Partial"). An `Active`
-tile's verdict:
+With path checks enabled, the worker can read some paths while Android
+restricts others. Core evaluates each stat, access, directory open and
+listing separately. For a restricted lookup both readers must be denied on
+the ordinary twin and loopback. The direct lookup of the VPN path must also
+be denied. Its libc lookup may already report absence. A listing needs a
+permission denial at open in both readers on both samples. Each operation
+also needs live root controls and cleanup. A row can combine observed absence
+with these restrictions and reports the Android limitation. One positive
+exposure through an expected reader still makes that row a leak.
 
-- `leaks == 0` → **Ok**
-- `hidden > 0 && leaks > 0` → **Partial** (hides some, an owned vector still leaks)
-- `hidden == 0 && leaks > 0` → **Broken** (loaded but suppressed nothing)
+Core never disables native filtering for the diagnostic thread. The
+[same evaluator](../crates/diagnostic-model/src/native_twin.rs) checks each
+surface against a VPN TUN and a neutral TUN. Routes and rules have their
+own ordinary controls. The Android worker reports the interface pair before
+framework work. Core retains the report on a later worker failure. The
+optional RPC 53 fields default to a single read, which cannot certify
+Zygisk coverage. If the pair exceeds the frame budget, keep the primary
+observation first. A missing twin cannot erase a leak.
 
-`hidden` must be a *measurement* (the root differential), never inferred from a clean
-probe — otherwise Partial and Broken are indistinguishable. The native tile is judged
-**only on vectors the active backend owns** (has a hook for): a leak on a not-owned
-vector (e.g. `/proc/net/dev` under a kernel backend — no kernel hook exists) does not
-turn the tile red. Such an **unowned leak is a surface no active backend can close on
-this device**, so it also does **not** raise a dashboard warning or the "Issues" count
-— alarming about a gap the user cannot act on is just noise (and support churn).
-Instead it is shown neutrally ("not covered") in a separate group of the per-check
-breakdown, so the residual surface stays honest without reading as a failure. The
-only thing that raises the hero to *attention* is an **owned** leak — a vector the
-active backend should hide but didn't (the user can act: report the device / switch
-backend) — or a genuine module/version problem. So the **tile** answers "is this
-module doing its job", and the dashboard stays clean whenever the active backend
-hides everything it *can*. The Java tile uses the same rollup; LSPosed owns every Java
-check, so all its leaks count.
+On older kernels both IPv4 and IPv6 rule dumps can omit `FRA_PROTOCOL`.
+When all four complete, nonempty views omit the attribute, Core tags its
+no-op rules with a session and role in `FRA_TABLE`. The no-op action makes
+no routing lookup. Creation and cleanup check the exact marker, priority,
+action, interface or UID, and both readers. A missing protocol alone cannot
+identify a rule for deletion.
 
-## 5. Self-in-tunnel gate
+The two TUNs used for the routing checks carry explicit host routes only.
+Assigning the destinations as local addresses would also create IPv6
+loopback routes on Linux 4.4 and 4.9. The address and interface probes
+have their own TUNs. Where `statx` returns `ENOSYS`, the direct path probe
+uses the ABI's older stat-at syscall. Access denials remain denials.
+With debug logging enabled before a run, an incomplete address measurement
+logs the size queries and filled byte count or the probe error for each
+`SIOCGIFCONF` sample. These entries omit interface names and addresses.
 
-Diagnostics are meaningless if VPN Hide itself is not routed through the VPN:
-split-tunnelled out, there is no VPN artifact for its own probes to be hidden
-*from*, so every check would read misleadingly clean. `RoutingGateCache` therefore
-owns one direct root-helper observation, `vhhelper observe app-vpn-state --uid
-<selfUid>`. It returns the complete app-scoped state: `vpn_off`, `excluded`,
-`routed`, or `unknown`, plus a VPN-session identity and candidate interfaces.
+The two KPM QEMU boots use
+different policies to test exposure and concealment independently.
+Non-target UID checks belong in QEMU only.
+See [kernel comparison](archive/2026-11-29-native-twin-qualification.md),
+[kmod follow-up](archive/2026-11-29-kmod-vfs-qualification.md) and
+[Android integration](archive/2026-11-29-core-tun-twin.md).
 
-The helper reads only current `NetworkAgentInfo` records from root `dumpsys
-connectivity`; requests, history and idle VPN-manager objects do not count.
-Transport `VPN` establishes a framework VPN and `NOT_VPN` excludes carrier
-IMS/IWLAN interfaces such as `ipsec*`. An up/unknown tunnel-named sysfs interface
-is the fallback for an unmanaged root tunnel. The helper does not dump global
-route tables or use their text as a change fingerprint.
+### Android network observations
 
-For candidate interfaces it performs the narrow netlink policy-rule check for
-both address families: first learn the VPN egress table id(s) from rules with
-`oif tun*`, then check whether a `uidrange` rule steers this UID into exactly that
-table. This is stricter than the broad `netlink_getrule` diagnostic predicate —
-every online UID sits in some per-network table, so membership must be pinned to
-the VPN table. Table identifiers are scoped by address family and an
-output-interface-only rule is not UID membership. Any unavailable or malformed
-framework/rule observation becomes `unknown`, never `vpn_off` or `excluded`.
+RPC56 adds the legacy active-network reply to the existing worker observations.
+Install the corresponding APK and Core together. Reboot to load the Java
+module with framework fixture version 8.
 
-The foreground `AppVpnStatePoller` requests this observation after each one-second
-delay and on every Activity resume. `routed` publishes immediately; negative
-states require two equal samples 750 ms apart, so tunnel setup cannot briefly
-publish a false exclusion. The poller only keeps the observation current; the
-confirmation suite is owed by the presentation it produces (`owedConfirmation`):
-one automatic run per measurement key (routing identity, coverage, self
-configuration, change epoch) that no measurement and no attempt covers, so a
-re-established tunnel, an excluded → routed return or a coverage change each get
-exactly one run, whether the app was in the foreground for the edge or not.
-Repeated samples of one routed session reveal no new key and rerun nothing. User
-Retry uses the same cache and queues an explicit suite behind any automatic run
-already in progress, so the click cannot be absorbed by that run.
+[The worker](../lsposed/app/src/main/kotlin/dev/okhsunrog/vpnhide/diagnostics/FrameworkFixtureWorker.kt)
+queries Android directly. In Raw it must see a test VPN network
+without NOT_VPN and a separate ordinary network with NOT_VPN. Each detached
+LinkProperties object contains its own test route. Neither adds a system route.
+The ordinary interface has an ipsec prefix on purpose. Match exact fixture
+interfaces rather than guessing from prefixes. In Protected the ordinary route
+must survive and the test VPN marker must not be visible. Missing observations,
+missing test routes and contradictory callbacks cannot establish success.
 
-## 6. Empirical facts that shape the checks
+The default-network, callback and PendingIntent controls use the installed
+Connectivity module's `NetworkAgentInfo` constructor. The adapter matches
+the full parameter order, including the optional local network configuration
+and app-specific flag, using binary class names without package prefixes.
+An unknown signature leaves these controls unconfirmed.
 
-- **SELinux can carry part of "protection", and it is invisible without the
-  differential.** `/proc/net/if_inet6` and `/proc/net/dev` still have no kernel
-  backend hook. `/sys/class/net` and the per-interface `/proc/sys/net` trees are
-  covered by a kernel backend only when the optional filesystem feature was
-  enabled before reboot; Zygisk provides a weaker libc-routed version after the
-  target process restarts. When SELinux denies a path first, the
-  differential attributes that result to SELinux rather than overstating backend
-  coverage. This is also why permissive devices need an explicit warning.
-- **The VPN lives in protected sockets + per-UID policy tables, not the main route
-  table.** A split-tunnel VPN app marks its sockets and installs `ip rule … uidrange
-  <uid> lookup tun0`; it does *not* put a default route in the main table. So
-  `/proc/net/route` (main table only) shows no VPN for the target and resolves to
-  `NothingToLeak` — while **RTM_GETRULE** (policy rules) is the real routing detection
-  vector, added as a probe mirroring the `fib_nl_fill_rule` kernel filter.
-- **Some checks never fire** on any config: both `/proc/net/route` reads (native +
-  Java) and the removed system-proxy check. They only added false confidence; the
-  route reads are kept because the differential now labels them `NothingToLeak`
-  honestly, the proxy check was dropped.
-- **Suppression counters can distinguish "hook not loaded" from "hook not working"**
-  (a per-hook Δ>0 during a probe is proof the hook did real work). They are **not**
-  used by diagnostics — the root differential already gives the full 4-way + `hidden`
-  without them — and stay only in the Statistics tab.
+Creating the test networks can take longer than checking an existing phase.
+When the Java module has reported in this boot, Core allows the initial
+Prepared reply up to one quarter of the existing 25-second framework
+lease. The ordinary 800 ms wait applies to later acknowledgements,
+lost-reply replays and a missing or stale module report. Neither limit
+overrides the absolute expiry. Only an authenticated reply can start
+measurements. Repeated reads of identical fixture text reuse the decoded
+values in system_server. The file, caller and time checks still run.
 
-## 6a. Hook count vs check count — why they differ
+[Core](../crates/diagnostic-model/src/framework.rs) evaluates the network
+list, capabilities and link properties independently, including their positive,
+negative and ordinary controls. A missing link reply cannot invalidate the
+list or the capabilities. Session identity, source changes and unconfirmed
+teardown still affect the run. Earlier qualified leaks survive late failures.
 
-Two numbers describe the same backend and they are deliberately not equal, which
-reads as a contradiction if you assume they should match:
+The network list result includes `getNetworkForType(TYPE_VPN)`. The worker
+must actually get the issued handle in Raw. Once the test source is present
+in Protected, even a different non-null handle is observable. Android refusing
+the call is different from replying with null. Duplicate handles in
+`getAllNetworks()` prevent confirmation of the list alone. Core preserves
+visible VPN handles, the by-type observation and all independent checks.
+`getNetworkInfo(TYPE_VPN)` reports the legacy connection state and remains
+a separate check. An inactive VPN entry is normal for that query.
 
-- **Statistics → "hooks: N"** counts the *installed logical hook IDs/groups* —
-  the set bits of the backend's `hooks` mask (protocol §4.3), not the number of
-  physical interception points. By default a complete kernel backend reports
-  11; KPM below 5.3 reports 10 because it leaves the bind vector to CAP_NET_RAW
-  (see §5.1 and the protocol note on the per-kernel requested set). Enabling and
-  successfully installing `filesystem_iface_paths` adds one logical group,
-  giving 12 or 11 respectively, although that group uses several interception
-  points. LSPosed likewise counts the attached logical hook IDs.
-- **Detailed diagnostics → the per-check list** counts the *detection vectors the
-  self-test probes* — 15 under the native layer, 13 under the Java layer. Each is
-  a distinct way an app could notice the VPN, run and classified independently
-  (§2, §3).
+[DefaultNetwork](../crates/diagnostic-model/src/framework_default.rs) compares
+`getActiveNetworkInfo()` with the modern handle and its capabilities. Both APIs
+see the same controlled VPN in Raw and should describe the ordinary test Wi-Fi
+in Protected. A VPN type in the protected active reply exposes the test VPN,
+even if marked disconnected. Other disagreements or missing evidence cannot
+confirm this row. The test needs no real Wi-Fi, VPN or extra callback window.
 
-They are different denominators, not the same one miscounted, because the
-hook↔check relation is many-to-many:
+On Android 12 and later the capabilities control also requires a real
+[VpnTransportInfo](https://android.googlesource.com/platform/packages/modules/Connectivity/+/android-12.0.0_r1/framework/src/android/net/VpnTransportInfo.java)
+in the Raw reply. The fixture uses synthetic data. The worker sends only
+the presence of the VPN class, never the session identifier or contents.
+Older releases still check the transports, flags and any observable VPN object.
 
-- **One hook covers several checks.** `dev_ioctl` backs both `ioctl_flags`
-  (`SIOCGIFFLAGS`) and `ioctl_mtu` (`SIOCGIFMTU`); one installed hook, two probed
-  vectors.
-- **One check is covered by several hooks, often across backends.** `proc_route`
-  lists `fib_route_seq_show` *and* `zygisk_openat`: whichever active backend
-  closes the vector counts, so a check's `expectedHooks` spans the kernel and
-  Zygisk id spaces even though a given device runs only one of them.
-- **Some checks map to no installed hook and still pass.** `proc_dev` /
-  `proc_if_inet6` have no kernel `seq_show` hook — SELinux or the optional Zygisk
-  `openat` group closes them; and on a pre-5.3 kernel `so_bindtodevice` maps to
-  `socket_bind_interface`, which is intentionally not installed, yet the check
-  passes via the native CAP_NET_RAW gate.
+[Callbacks](../crates/diagnostic-model/src/framework_callbacks.rs) use the
+same Raw and Protected replies as the reference for each test handle and
+phase. Compare VPN and Wi-Fi transports, NOT_VPN, interface name and route
+markers across listener, default and request registrations. A direct test
+VPN exposure takes precedence over an unrelated mismatch. Prepared and
+Revoked retain the existing quiet controls. There is no additional capture
+window, scan of network IDs or user VPN requirement.
 
-So "KPM OK · hooks: 10" next to "15 KPM checks" can be correct: ten
-logical hook IDs, with some vectors additionally blocked by SELinux or the
-kernel's own gates. This example assumes the optional filesystem group is off;
-it does not mean every vector is necessarily hidden on every device. The
-self-test measures *outcomes per vector*, not one probe
-per hook, which is the whole point of the root-differential (§2) — it asks "is
-this surface hidden", not "did hook N fire".
+### Scoped Ports evidence
 
-## 7. Native check → owning hook, verified on Pixel 4a
+The [Ports fixture](../crates/core-daemon/src/autonomous/ports_fixture.rs)
+covers TCP and UDP over IPv4 and IPv6. Reachability before the test, rule
+identity, worker observations, counters and restored reachability after removal
+qualify the result. A connection error alone is insufficient. Verify cleanup
+before retrying. This proves an isolated test under the worker's UID, not
+every rule for every installed app.
 
-The native backend hooks map to the diagnostic checks below. The kernel backends
-(`.ko`, built-in and KPM: the first two are one driver, loaded versus compiled
-in) provide the strongest coverage; the optional Zygisk filesystem group covers
-ordinary libc-routed probes but not raw syscalls or aliases. Full hiding matrix in
-[detection-vectors.md](detection-vectors.md).
+## Worker ABI coverage
 
-| check id | probes | kernel hook | notes |
-|---|---|---|---|
-| `ioctl_flags`, `ioctl_mtu` | `SIOCGIF*` by name | `dev_ioctl` | ENODEV for tun0 |
-| `ioctl_conf` | `SIOCGIFCONF` | `sock_ioctl` | tun0 absent from ifconf |
-| `getifaddrs`, `netlink_getlink` | RTM_GETLINK / getifaddrs | `rtnl_fill_ifinfo`, `inet*_fill_ifaddr` | |
-| `so_bindtodevice` | `setsockopt(SO_BINDTODEVICE, tun0)` | `socket_bind_interface` | ENODEV = hidden; a bind that succeeds *and* `getsockopt` echoes `tun0` = leak |
-| `netlink_getroute` | RTM_GETROUTE v4/v6 | `fib_dump_info`, `rt6_fill_node` | |
-| `netlink_getrule` | RTM_GETRULE policy rules | `fib_nl_fill_rule` | v4+v6; kernel-only vector |
-| `proc_route` | `/proc/net/route` | `fib_route_seq_show` | main table — empty for split-tunnel VPN |
-| `proc_ipv6_route` | `/proc/net/ipv6_route` | `ipv6_route_seq_show` | |
-| `proc_if_inet6` | `/proc/net/if_inet6` | **(none)** | no kernel seq_show hook — zygisk `openat` or SELinux only |
-| `proc_dev` | `/proc/net/dev` | **(none)** | zygisk `openat` or SELinux only |
-| `sys_class_net` | `/sys/class/net` | `filesystem_iface_paths` (`.ko`/KPM/Zygisk, optional) | kernel: resolved-dentry and reboot-gated; Zygisk: best-effort libc and restart-gated |
-| `proc_sys_net` | `/proc/sys/net/*/{conf,neigh}` | `filesystem_iface_paths` (`.ko`/KPM/Zygisk, optional) | kernel: resolved-dentry and reboot-gated; Zygisk: best-effort libc and restart-gated |
+The ordinary `:diagnostics` service uses the package ABI. A 64-bit run cannot
+confirm a 32-bit process. The [launcher study](archive/2026-11-03-diagnostic-worker-abi-launch.md)
+is historical. On mixed devices Core checks both installed libraries. The
+ordinary run only measures its own ABI. See
+[0007](rfcs/0007-native-lifecycle.md#direct-zygisk-policy-experiment).
 
-The `so_bindtodevice` check probes this vector from the app process —
-`setsockopt(SO_BINDTODEVICE, "tun0")`, classified by the same root differential.
-To avoid blessing a broken return-only implementation on errno alone, a bind is a
-leak **only** when it takes: `getsockopt` must echo `tun0` back (so a hook that
-returns 0 without binding — or the kernel's own capability block — is not a false
-positive), while `ENODEV` is the backend's pre-mutation denial. This catches the
-common failure (a bindable VPN interface), but a single process cannot verify the
-*pre-mutation* property itself — that the socket was never bound before `ENODEV`.
-The QEMU `bind-probe` still performs that full state-level test with a raw syscall
-and a second, non-target UID inspecting the inherited socket. Runtime deny hits
-also appear in Statistics. Zygisk has its own libc-routed `zygisk_setsockopt` hook
-but does not claim this vector in its owned-hook mask (so a leak here reads as an
-unowned surface under Zygisk, not a tile failure) and emits no per-hook statistics
-yet.
+## Releasing test interfaces
 
-Java-level checks (LSPosed) cover the framework side — `hasTransport(VPN)`,
-`NET_CAPABILITY_NOT_VPN`, `VpnTransportInfo`, `getAllNetworks`, `LinkProperties`,
-`getNetworkForType(TYPE_VPN)`, the push `NetworkCallback` (issue #70), and the legacy
-`getActiveNetworkInfo` / `getNetworkInfo(TYPE_VPN)` APIs.
+The last open descriptor owns a temporary TUN. A child created by another
+Core thread can inherit that descriptor between fork and exec even with
+`FD_CLOEXEC`. Reading paths or routes during that window can catch the
+interface partway through removal.
 
-The `network_view` check is cross-vector rather than single-surface: it captures
-the app's synchronous network model — every handle and the capabilities, link
-properties and `NetworkInfo` each answers, the legacy type answers and a blind
-netId scan — and asserts it holds together. The active handle must be listed by
-`getAllNetworks()`, a listed network must carry a transport, a connected one an
-interface, its `NetworkInfo` type must name a transport it has, no VPN handle may
-answer outside the enumeration, and (under the gate) no VPN transport, handle or
-active-VPN legacy state may appear anywhere. It catches an *incoherence* the
-per-surface checks miss — a handle whose facts describe a different network. The
-same invariants are what the debug bundle's `networkView` and the external
-`scripts/network-view-probe.py` evaluate. The push-callback coherence half —
-that a pushed handle's link properties name the interface `getLinkProperties`
-returns for it — is folded into the `network_callback` check, which now fails a
-callback that is clean in capabilities but carries a mismatched interface.
+Worker commands use [the shared spawn function](../crates/bounded-process/src/lib.rs).
+Concurrent starts can overlap. [TUN owners](../crates/core-daemon/src/autonomous/native_fixture.rs)
+close exclusively with respect to those starts, including setup rollback
+and the pair used for route checks. The guard ends before waiting for a
+child's output or exit. Keep the independent interface, path, route and rule
+checks after close. A real remaining reference still prevents confirmation.
 
-Network enumeration failure is distinct from an empty successful enumeration:
-checks depending on that list are not applicable until it can be read. Failed
-netId scan reads are recorded as errors rather than proof of no phantom networks.
-The capture rechecks the active handle and enumeration at the end; an observed
-change makes cross-call consistency comparisons inconclusive. This is a stability
-check, not an atomic framework snapshot. Direct observations of VPN transport or
-active VPN legacy state still fail even when unrelated reads failed. Only
-violations whose prerequisites were observed take precedence over capture errors.
+## Read models and captures
 
-The callback probe publishes a complete pair for one handle atomically and
-retains any observed VPN capabilities, even if no LinkProperties event arrives.
-Registration/read failures without a VPN observation are not measured. These
-results use the existing CheckOutcome and measurement completeness rollup; the
-additional forensic snapshot remains a separate point-in-time capture.
+Core publishes the source run and assessment atomically. Use current evidence
+for claims about the present. Preserve the affected row and its reason on
+late failure. [Publisher](../crates/core-daemon/src/publisher.rs) invalidates
+evidence on epoch or context changes. The settings that affect the self-test
+are VPN Hide's own target and the optional interface path checks. Changing
+other apps, automatic package lists or logging alone retains the result.
+Delivery errors, backend changes and changes to the test plan still matter.
+The coordinator retains the verified parent of the last Android worker.
+A different Zygote process invalidates that sample even in the same boot.
+Starting unrelated apps does not change the result.
+When Auto or KPM finds no eligible backend, an empty native KPM inventory
+without a management channel explains why Core cannot load KPM. Dashboard
+and Settings point to the missing prerequisite. An unreadable inventory has
+its own warning. Neither warning replaces the status of a working kernel backend.
 
-The `network_info_vpn` check compares the app-side `getNetworkInfo(TYPE_VPN)`
-reply with VPN entries in `getAllNetworkInfo()`, after Binder unmarshalling.
-Both paths must retain type 17 with state `DISCONNECTED` and detailed state
-`DISCONNECTED` or policy `BLOCKED`. A disconnected Wi-Fi/mobile substitution,
-an active/transitional VPN state, or a missing/duplicate enumeration entry is
-a failure. Separate calls may straddle a UID-policy change, so a difference
-between `DISCONNECTED` and `BLOCKED` alone is not a failure. Availability is
-included in the detail for inspection, not treated as connection status.
-A direct `null` is inconclusive (`NotMeasured`), unless enumeration already
-proves a failure: null is allowed by Android but cannot verify correct legacy
-type semantics. In particular, the old nulling hook no longer earns a green
-pass. This check measures the current VPN-on run; it does not replace comparing
-VPN-off baselines with hiding enabled and disabled on a test device.
+For KPM the [runtime observer waits for a local counter read](core-maintenance.md)
+before reporting ownership. A genuine loss, conflict or failed runtime read
+still invalidates the measurement. Reading counters does not change the
+diagnostic fingerprint.
+The monitor rechecks eligibility
+about every five seconds, **not** a full suite every five seconds. There are up
+to two delayed retries for eligible transient failures. A late cleanup
+observation for a known interface or route can keep the retry pending.
+Core must verify cleanup before starting or counting the next attempt.
+Unknown resources block admission, including explicit Retry.
+
+Previous 1.x routing gates, the foreground VPN poller and the standalone
+uncontrolled suite are retired. For report provenance see [debug bundles](debug-bundle.md)
+and [observation ownership](observation-coordinator.md).

@@ -3,6 +3,7 @@ package dev.okhsunrog.vpnhide.settings
 import dev.okhsunrog.vpnhide.CanonicalConfig
 import dev.okhsunrog.vpnhide.CanonicalSettings
 import dev.okhsunrog.vpnhide.picker.AppAutoHideSignal
+import dev.okhsunrog.vpnhide.picker.AutoHideScan
 import dev.okhsunrog.vpnhide.picker.manualHiddenPackages
 import dev.okhsunrog.vpnhide.picker.updateManualHiddenPackages
 
@@ -117,7 +118,9 @@ internal fun visibleHiddenAppStates(
             compareBy<HiddenAppState> { !it.hidden }
                 .thenBy { labelsByPackage[it.packageName]?.lowercase() ?: it.packageName },
         ).map { state ->
-            draftByPackage[state.packageName] ?: state
+            // Unchecking the last role of an absent package drops it from
+            // the draft index. Keep the saved row for undo, with no checks.
+            draftByPackage[state.packageName] ?: state.copy(manual = false, automatic = false, excluded = false)
         }
 }
 
@@ -127,7 +130,7 @@ internal fun updateHiddenAppsConfig(
     visiblePackages: Set<String>,
     selectedManualHiddenPackages: Set<String>,
     excludedPackages: Set<String>,
-    signals: Collection<AppAutoHideSignal>,
+    scan: AutoHideScan,
 ): CanonicalConfig {
     val withExclusions =
         config.copy(
@@ -141,6 +144,6 @@ internal fun updateHiddenAppsConfig(
         selfPkg = selfPkg,
         visiblePackages = visiblePackages,
         selectedManualHiddenPackages = selectedManualHiddenPackages,
-        signals = signals,
+        scan = scan,
     )
 }

@@ -2,14 +2,14 @@
 name = "vpnhide_zygisk"
 version = "1.3.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 license = "MIT"
 description = "Zygisk module (native libc hooks) that hides an active VPN from selected Android apps."
 repository = "https://github.com/okhsunrog/vpnhide-zygisk"
 
 [lib]
 # Zygisk loads the module as an Android shared library. Name must match
-# what customize.sh places at /data/adb/modules/<id>/zygisk/arm64-v8a.so
+# what the manager's default extraction places at /data/adb/modules/<id>/zygisk/arm64-v8a.so
 name = "vpnhide_zygisk"
 crate-type = ["cdylib"]
 
@@ -37,3 +37,7 @@ log-trace = ["log/release_max_level_trace"]
 
 [build-dependencies]
 cmake = "0.1.58"
+vpnhide_build_contract = { path = "../crates/build-contract" }
+
+[dev-dependencies]
+tempfile = "3"

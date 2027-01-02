@@ -1,0 +1,46 @@
+# The app's in-process core client (core-2.0): the Rust `CoreClient` (tarpc over the
+# app-owned UDS) behind UniFFI with typed async domain commands and publications.
+# Shipped in every APK build type. No privileged runtime code is linked here.
+[package]
+name = "vpnhide_core_ffi"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The app's in-process core client: UniFFI over the tarpc UDS CoreClient (typed async domain API)."
+
+[lib]
+name = "vpnhide_core_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+# Host-only codegen tool; keeps uniffi_bindgen out of the Android cdylib build.
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[build-dependencies]
+vpnhide_build_contract = { path = "../build-contract" }
+
+[dependencies]
+serde_json = "1.0.151"
+vpnhide_package_trust = { path = "../package-trust" }
+vpnhide_protocol = { path = "../protocol" }
+vpnhide_migration_policy = { path = "../migration-policy" }
+vpnhide_diagnostic_model = { path = "../diagnostic-model" }
+vpnhide_checks = { path = "../checks" }
+uniffi = { version = "0.33", features = ["tokio"] }
+vpnhide_core_client = { version = "0.1.0", path = "../core-client" }
+vpnhide_core_rpc = { path = "../core-rpc" }
+vpnhide_native_policy = { path = "../native-policy" }
+vpnhide_artifact_model = { version = "0.1.0", path = "../artifact-model" }
+vpnhide_build_contract = { version = "0.1.0", path = "../build-contract" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros"] }
+vpnhide_core_daemon = { path = "../core-daemon" }

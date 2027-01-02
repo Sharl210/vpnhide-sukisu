@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Build the vpnhide kernel module zip — single entry point for both CI
-and local builds.
+"""Build an internal kernel payload ZIP for unified Core assembly.
+
+Single entry point for CI and local builds; not a separate user installation.
 
 Two modes, picked automatically:
 
  1. **Native build** — this Python process compiles `vpnhide_kmod.ko` and
     packages the zip directly. Used when:
 
-    - `--inside-container` is passed (CI does this for clarity), OR
+    - `--inside-container` is passed by the container wrapper, OR
     - `--kdir` is passed / `KDIR`|`KERNEL_SRC` is in env (local kernel
       source build via direnv), OR
     - `/opt/ddk/clang` is present (we're already inside the
@@ -29,9 +30,8 @@ Examples:
     ./kmod/build.py --kdir ~/k/android14-6.1 --kmi android14-6.1
                                                     # local kernel source
 
-The DDK container tag (`DDK_IMAGE_TAG`) is the single source of truth for
-both this script and `.github/workflows/ci.yml`'s kmod matrix — keep them
-in sync when bumping.
+CI and local builds use the same image selection. For Android 16, build the
+derived DDK once so its kernel exports use Android's stable DWARF versioning.
 """
 
 from __future__ import annotations
@@ -46,51 +46,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from build_lib import (  # type: ignore[import-not-found]
-    build_activator_bin,
     get_build_version,
     make_zip,
+    stamp,
+    supported_kmis,
+    tooling_command,
     version_sort_key,
 )
 
 # Module file name on disk after `make`.
 KMOD_KO = "vpnhide_kmod.ko"
 
-# Tag of `ghcr.io/ylarod/ddk-min:<kmi>-<TAG>`. Keep this in lockstep with
-# the same constant in `.github/workflows/ci.yml` so a bump rebuilds
-# locally and in CI from the exact same image.
+# The genksyms profiles use the upstream DDK directly. The 6.12 recipe
+# pins its base separately by digest.
 DDK_IMAGE_TAG = "20260313"
 
 # Every GKI variant we publish a kmod for. Order matches the CI matrix.
-GKI_VARIANTS = (
-    "android12-5.10",
-    "android13-5.10",
-    "android13-5.15",
-    "android14-5.15",
-    "android14-6.1",
-    "android15-6.6",
-    "android16-6.12",
-)
+GKI_VARIANTS = supported_kmis()
 
 DEFAULT_KMI = "android14-6.1"
-
-
-def stage_kmod_activator(repo_root: Path, staging: Path) -> None:
-    """Copy the kmod activator into the module zip."""
-    env_path = os.environ.get("VPNHIDE_KMOD_ACTIVATOR")
-    candidates = []
-    if env_path:
-        candidates.append(Path(env_path))
-    candidates.append(repo_root / "target" / "aarch64-linux-android" / "release" / "kmod")
-
-    activator = next((p for p in candidates if p.is_file()), None)
-    if activator is None:
-        activator = build_activator_bin(repo_root, "kmod")
-
-    shutil.copy(activator, staging / "activator")
-    (staging / "activator").chmod(0o755)
-
-
-# ----- Native build (in-container or local kernel-source) ------------------
 
 
 def detect_clang_dir() -> str | None:
@@ -129,21 +103,43 @@ def native_build_one(
     if clang_dir:
         env["CLANG_DIR"] = clang_dir
 
-    # `make strip` does the actual kernel-module build. Let make decide
-    # whether anything needs rebuilding — its dependency tracking covers
-    # all sources, headers, and the kernel .config, not just our .c file.
-    subprocess.run(["make", "-C", str(kmod_dir), "strip"], env=env, check=True)
+    # Rebuild the normal host checker outside the DDK tree. Some pinned DDKs
+    # disable export resolution and silently produce empty __versions sections.
+    # The Rust adapter owns qualification; the real ELF is checked after Kbuild.
+    modpost = kmod_dir / "target" / "qualified-modpost" / kmi / "modpost"
+    subprocess.run(
+        [*tooling_command(), "ddk-modpost", "--kdir", kdir, "--output", str(modpost)],
+        env=env,
+        check=True,
+    )
+
+    # Two DDK revisions can mount different headers and CRCs at identical
+    # paths with timestamps older than our objects. Rebuild this small
+    # external module and force modpost to read the selected Module.symvers.
+    # A recursive Kbuild clean would also wipe unrelated QEMU test outputs.
+    for name in ("vpnhide_kmod.o", "vpnhide_kmod.mod.o", ".module-common.o", "Module.symvers"):
+        (kmod_dir / name).unlink(missing_ok=True)
+
+    subprocess.run(
+        ["make", "-C", str(kmod_dir), "strip", f"VPNHIDE_MODPOST={modpost}"],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [*tooling_command(), "elf", "require-gki-contract", str(kmod_dir / KMOD_KO)],
+        env=env,
+        check=True,
+    )
 
     # Stage the module skeleton from kmod/module/, drop the freshly built
     # .ko in, patch module.prop with the real build version + gkiVariant
-    # + updateJson. The committed module.prop stays at the last release
+    # and drop the retired updateJson field. The committed module.prop stays at the last release
     # version so PR diffs don't churn it.
     staging = kmod_dir / "module-staging"
     if staging.exists():
         shutil.rmtree(staging)
     shutil.copytree(kmod_dir / "module", staging)
     shutil.copy(kmod_dir / KMOD_KO, staging / KMOD_KO)
-    stage_kmod_activator(kmod_dir.parent, staging)
 
     build_version = get_build_version(kmod_dir.parent)
 
@@ -154,22 +150,14 @@ def native_build_one(
         content = re.sub(r"^gkiVariant=.*", f"gkiVariant={kmi}", content, flags=re.MULTILINE)
     else:
         content = content.rstrip() + f"\ngkiVariant={kmi}\n"
-    update_json_url = (
-        f"https://raw.githubusercontent.com/okhsunrog/vpnhide/main/update-json/"
-        f"update-kmod-{kmi}.json"
-    )
-    if re.search(r"^updateJson=", content, flags=re.MULTILINE):
-        content = re.sub(
-            r"^updateJson=.*", f"updateJson={update_json_url}", content, flags=re.MULTILINE
-        )
-    else:
-        content = content.rstrip() + f"\nupdateJson={update_json_url}\n"
+    content = re.sub(r"^updateJson=.*\n?", "", content, flags=re.MULTILINE)
     module_prop.write_text(content, encoding="utf-8")
     print(f"[{kmi}] stamped module.prop version=v{build_version} gkiVariant={kmi}")
 
     out_zip = out if out else kmod_dir.parent / f"vpnhide-kmod-{kmi}.zip"
     if out_zip.exists():
         out_zip.unlink()
+    stamp(staging, kmod_dir.parent, f"kmod:{kmi}", build_version)
     make_zip(staging, out_zip)
     shutil.rmtree(staging)
 
@@ -239,10 +227,50 @@ def find_runtime() -> tuple[str, bool]:
     sys.exit(1)
 
 
+def container_image(runtime: str, repo_root: Path, kmi: str) -> str:
+    if not kmi.startswith("android16-6.12"):
+        return f"ghcr.io/ylarod/ddk-min:{kmi}-{DDK_IMAGE_TAG}"
+
+    # CI loads the same Dockerfile via Buildx with a persistent layer cache.
+    if prepared := os.environ.get("VPNHIDE_DDK_6_12_IMAGE"):
+        return prepared
+    image = f"vpnhide-ddk:{kmi}"
+    context = repo_root / ".github/docker/ddk-6.12"
+    # Only KG7 needs the pinned kernel source fetch. Kbuild itself runs
+    # offline for both profiles.
+    network = "default" if kmi == "android16-6.12-kg7" else "none"
+    subprocess.run(
+        [
+            runtime,
+            "build",
+            f"--network={network}",
+            "--build-arg",
+            f"KMI={kmi}",
+            "--tag",
+            image,
+            str(context),
+        ],
+        check=True,
+    )
+    return image
+
+
 def container_build_one(runtime: str, is_podman: bool, repo_root: Path, kmi: str) -> None:
-    image = f"ghcr.io/ylarod/ddk-min:{kmi}-{DDK_IMAGE_TAG}"
+    image = container_image(runtime, repo_root, kmi)
     mount_spec = f"{repo_root}:/work"
     build_version = get_build_version(repo_root)
+    # The minimal DDK image has no Rust. Mount a portable executor from this
+    # checkout instead of reintroducing Python copies of artifact policy.
+    supplied_tooling = os.environ.get("VPNHIDE_TOOLING")
+    if supplied_tooling:
+        tooling_source = Path(supplied_tooling).resolve()
+    else:
+        subprocess.run([str(repo_root / "tools/build-host-tooling")], check=True)
+        tooling_source = repo_root / "target/x86_64-unknown-linux-musl/release/vpnhide-tooling"
+    tooling_destination = repo_root / ".artifacts/host-tooling/vpnhide-tooling"
+    tooling_destination.parent.mkdir(parents=True, exist_ok=True)
+    if tooling_source != tooling_destination.resolve():
+        shutil.copy2(tooling_source, tooling_destination)
     cmd = [runtime, "run", "--rm"]
     if is_podman:
         # Rootless podman + Fedora SELinux: keep host UID inside so the
@@ -250,9 +278,14 @@ def container_build_one(runtime: str, is_podman: bool, repo_root: Path, kmi: str
         # container can read/write it.
         cmd += ["--userns=keep-id"]
         mount_spec += ":Z"
+    elif hasattr(os, "getuid"):
+        # Git checks the checkout owner when the Rust tool stamps the ZIP.
+        cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
     cmd += [
         "-e",
         f"VPNHIDE_BUILD_VERSION={build_version}",
+        "-e",
+        "VPNHIDE_TOOLING=/work/.artifacts/host-tooling/vpnhide-tooling",
         "-v",
         mount_spec,
         "-w",
@@ -263,6 +296,10 @@ def container_build_one(runtime: str, is_podman: bool, repo_root: Path, kmi: str
         "--inside-container",
         "--kmi",
         kmi,
+        # A mismatched prebuilt image must fail, not stamp its default
+        # kernel tree as the requested profile.
+        "--kdir",
+        f"/opt/ddk/kdir/{kmi}",
     ]
     print(f"[{kmi}] {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, check=True)
@@ -281,7 +318,6 @@ def run_container_mode(args: argparse.Namespace, repo_root: Path) -> int:
         return 2
 
     kmis = _select_kmis(args)
-    build_activator_bin(repo_root, "kmod")
     runtime, is_podman = find_runtime()
     print(f"Using {'podman' if is_podman else 'docker'} at {runtime}")
     for kmi in kmis:
@@ -327,10 +363,8 @@ def main() -> int:
         "--inside-container",
         action="store_true",
         help=(
-            "Force native build in the current process. CI passes this "
-            "explicitly; locally you only need it if you're inside a "
-            "container (or have a kernel source set up) and the auto-"
-            "detect didn't pick that up."
+            "Force native build in the current process. Use this inside a "
+            "prepared DDK if auto-detection did not find it."
         ),
     )
     parser.add_argument(

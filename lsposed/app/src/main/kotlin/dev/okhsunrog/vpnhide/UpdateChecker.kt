@@ -2,19 +2,19 @@ package dev.okhsunrog.vpnhide
 
 import android.content.Context
 import org.json.JSONObject
+import uniffi.vpnhide_core_ffi.AvailableUpdate
+import uniffi.vpnhide_core_ffi.PublishedRelease
+import uniffi.vpnhide_core_ffi.UpdateTarget
+import uniffi.vpnhide_core_ffi.parsePublishedRelease
+import uniffi.vpnhide_core_ffi.publicReleaseFeedUrl
+import uniffi.vpnhide_core_ffi.releaseFeedLimit
 import java.net.HttpURLConnection
 import java.net.URL
+import uniffi.vpnhide_core_ffi.coreRecoveryUrl as nativeRecoveryUrl
 
 private const val TAG = LogTags.UPDATE
-private const val GITHUB_RELEASES_URL =
-    "https://api.github.com/repos/okhsunrog/vpnhide/releases/latest"
 private const val PREFS_NAME = "vpnhide_prefs"
 private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
-
-data class UpdateInfo(
-    val latestVersion: String,
-    val downloadUrl: String,
-)
 
 data class ChangelogData(
     val history: List<ChangelogEntry>,
@@ -37,33 +37,31 @@ data class BilingualItem(
 
 internal fun normalizeVersion(version: String): String = version.trim().removePrefix("v")
 
-// `git describe --tags --dirty` produces up to two extra suffixes:
-//   -<commits>-g<short-sha>   when HEAD is not on a tag
-//   -dirty                    when the working tree has uncommitted changes
-// Either or both are stripped. Pre-release tags (-rc1, -beta, -alpha.2)
-// are preserved because they don't match this shape.
-private val GIT_DESCRIBE_DEV_SUFFIX = Regex("""(?:-\d+-g[0-9a-f]+)?(?:-dirty)?$""")
+/** A manager has already staged Core. Wait for reboot before offering another ZIP.
+ * The staged module.prop is not proof of the build that is running. */
+internal val ModuleState?.coreUpdatePending: Boolean
+    get() = this is ModuleState.Installed && pendingReboot
 
-internal fun baseVersion(version: String): String = normalizeVersion(version).replace(GIT_DESCRIBE_DEV_SUFFIX, "")
+internal fun coreVersionForUpdate(
+    runningVersion: String?,
+    module: ModuleState?,
+): String? = runningVersion.takeUnless { module.coreUpdatePending }
 
-// True when a module's version is meaningfully different from the app's,
-// i.e. both have real base versions and the bases disagree. Dev APKs on
-// top of the same release do not count as mismatch.
-internal fun versionsMismatch(
-    moduleVersion: String?,
+/** A development snapshot can share a base tag with a release lacking Core.
+ * When RPC is incompatible either component can be older. Offer the pair
+ * instead of directing the user to replace a potentially newer Core. */
+internal fun coreRecoveryUrl(
     appVersion: String,
-): Boolean {
-    if (moduleVersion == null) return false
-    return baseVersion(moduleVersion) != baseVersion(appVersion)
-}
+    needsPair: Boolean,
+): String? =
+    try {
+        nativeRecoveryUrl(appVersion, needsPair)
+    } catch (_: LinkageError) {
+        null
+    }
 
-// Like [versionsMismatch] but compares the FULL version string (git-describe
-// dev suffix included). Used for the running-LSPosed-vs-installed-APK check:
-// the hook code lives in system_server and is only swapped on reboot, so a dev
-// who rebuilds + reinstalls the APK on the same base keeps running the old hook
-// until they reboot — base-compare hides that, full-compare surfaces it.
-// Release versions are clean (no suffix) so this is identical to
-// [versionsMismatch] for end users.
+// Hooks live in system_server until reboot. Include development suffixes when
+// a current measurement of the loaded hook code is unavailable.
 internal fun versionsMismatchFull(
     moduleVersion: String?,
     appVersion: String,
@@ -72,102 +70,41 @@ internal fun versionsMismatchFull(
     return normalizeVersion(moduleVersion) != normalizeVersion(appVersion)
 }
 
-// True when `remote` is a strictly newer release than `current` — used
-// to decide whether to offer an in-app update prompt. Both sides go
-// through baseVersion() so a dev APK built on top of 0.6.2 still gets
-// prompted when 0.6.3 lands (compareSemver by itself returns null for
-// the dev suffix, which the old code silently treated as "no update").
-internal fun isNewerVersion(
-    remote: String,
-    current: String,
-): Boolean {
-    val cmp = compareSemver(baseVersion(remote), baseVersion(current)) ?: return false
-    return cmp > 0
-}
-
-internal fun compareSemver(
-    left: String,
-    right: String,
-): Int? {
-    fun parse(version: String): List<Int>? =
-        normalizeVersion(version)
-            .split('.')
-            .map { it.toIntOrNull() }
-            .takeIf { parts ->
-                parts.isNotEmpty() && parts.all { it != null }
-            }?.map { it!! }
-
-    val l = parse(left) ?: return null
-    val r = parse(right) ?: return null
-    val maxSize = maxOf(l.size, r.size)
-    for (i in 0 until maxSize) {
-        val lv = l.getOrElse(i) { 0 }
-        val rv = r.getOrElse(i) { 0 }
-        if (lv != rv) return lv.compareTo(rv)
-    }
-    return 0
-}
-
 /**
- * Outcome of a GitHub update check. [Failed] (network/rate-limit/parse error) is
- * kept distinct from [UpToDate] so a transient failure doesn't get cached as a
- * fresh "no update" — see [UpdateCheckCache].
+ * Only metadata is fetched here. A missing feed, malformed response or network
+ * failure must leave the last successful foreground announcement untouched.
  */
-sealed interface UpdateCheckResult {
-    data class Available(
-        val info: UpdateInfo,
-    ) : UpdateCheckResult
-
-    data object UpToDate : UpdateCheckResult
-
-    data object Failed : UpdateCheckResult
-}
-
-/**
- * Check GitHub Releases for a newer APK version. Returns [UpdateCheckResult]:
- * [Available] with the newer release, [UpToDate] when current, or [Failed] on
- * any error (network, parse, rate limit) so the caller can retry instead of
- * caching the failure.
- */
-fun checkForUpdate(currentVersion: String): UpdateCheckResult {
+internal fun fetchRelease(open: (String) -> HttpURLConnection = { URL(it).openConnection() as HttpURLConnection }): PublishedRelease? =
     try {
-        val conn = URL(GITHUB_RELEASES_URL).openConnection() as HttpURLConnection
-        conn.setRequestProperty("User-Agent", "vpnhide-android")
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.connectTimeout = 5_000
-        conn.readTimeout = 5_000
+        val conn = open(publicReleaseFeedUrl())
         try {
-            if (conn.responseCode != 200) {
-                VpnHideLog.d(TAG, "GitHub API returned ${conn.responseCode}")
-                return UpdateCheckResult.Failed
+            conn.setRequestProperty("User-Agent", "vpnhide-android")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            conn.instanceFollowRedirects = false
+            if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                conn.inputStream.use { it.readBoundedBytes(releaseFeedLimit().toInt()) }?.let(::parsePublishedRelease)
+            } else {
+                VpnHideLog.d(TAG, "Update feed returned ${conn.responseCode}")
+                null
             }
-            val body = conn.inputStream.bufferedReader().readText()
-            val release = JSONObject(body)
-            val remoteVersion = normalizeVersion(release.getString("tag_name"))
-            if (!isNewerVersion(remoteVersion, currentVersion)) {
-                VpnHideLog.d(TAG, "No update: remote=$remoteVersion current=$currentVersion")
-                return UpdateCheckResult.UpToDate
-            }
-            val assets = release.getJSONArray("assets")
-            var apkUrl: String? = null
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                if (asset.getString("name").endsWith(".apk")) {
-                    apkUrl = asset.getString("browser_download_url")
-                    break
-                }
-            }
-            val downloadUrl = apkUrl ?: release.getString("html_url")
-            VpnHideLog.i(TAG, "Update available: $remoteVersion (url=$downloadUrl)")
-            return UpdateCheckResult.Available(UpdateInfo(latestVersion = remoteVersion, downloadUrl = downloadUrl))
         } finally {
             conn.disconnect()
         }
     } catch (e: Exception) {
         VpnHideLog.d(TAG, "Update check failed: ${e.message}")
-        return UpdateCheckResult.Failed
+        null
+    } catch (_: LinkageError) {
+        null
     }
-}
+
+internal fun Context.updateDescription(update: AvailableUpdate): String =
+    when (update.target) {
+        UpdateTarget.APK -> getString(R.string.update_available_apk, update.apkVersion)
+        UpdateTarget.CORE -> getString(R.string.update_available_core, update.coreVersion)
+        UpdateTarget.BOTH -> getString(R.string.update_available_pair, update.apkVersion, update.coreVersion)
+    }
 
 /** Parse bundled changelog.json from assets. */
 fun loadChangelog(context: Context): ChangelogData? =

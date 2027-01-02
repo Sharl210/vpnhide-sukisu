@@ -10,32 +10,34 @@ different things, and VPN Hide has a role for each: **Java**, **Native**,
 
 ## What it can't do
 
-- **Change your external IP.** A server sees the VPN's exit IP. Anti-fraud and
-  geo-checks that run server-side, or key off the IP, are outside the phone — the
-  device can't hide that.
+- **Change your external IP.** For traffic through the tunnel, a server sees the
+  VPN's exit IP. Anti-fraud and geo-checks that run server-side, or key off the IP,
+  are outside the phone — the device can't hide that.
 - **Beat server-side or account-level detection.** If a service decides from its
   own backend that you're on a VPN, on-device hiding won't change the answer.
 - **Hide that you're rooted or on a custom ROM, or make an app pass Play
   Integrity.** VPN Hide hides the VPN and nothing else. An app that refuses
   because it detects root or fails attestation needs a different approach — that
   isn't what this tool does.
-- **Work without root.** Root is required. Java/Apps need LSPosed; Native needs
-  a native backend; Ports needs its module. You can use fewer layers, with less coverage.
-- **Give Native to an unlimited number of apps.** The native backend protects up
-  to **159 app UIDs** (it counts UIDs, not apps, and reserves one slot for VPN
-  Hide itself). The picker prevents selections/saves over its UID budget. Reduce
-  the Native selection if it reports the limit. An imported configuration or new
-  profile can also exceed runtime capacity; do not ignore an apply/capacity warning
-  or assume every saved target is protected. An app cloned into a work profile or Second Space counts
-  twice — see [Work profiles](work-profiles.md). The Java and Apps roles aren't
-  capped this way.
+- **Work without root.** Root is required for the VPN Hide Core module. Java/Apps
+  need LSPosed; Native needs a native backend; Ports comes with the core module. You can use fewer layers, with less coverage.
+- **Give Native to an unlimited number of apps.** Core supplies the applicable
+  capacity and UID inventory. The picker prevents excessive selection immediately;
+  Save is still required and Core validates it again. A shared UID is counted once,
+  while profile/clone copies may add UIDs. Incomplete inventory or an exceeded
+  budget cannot silently truncate protection. If a new profile puts saved settings
+  over the limit, the Native card shows the number of UIDs to free and which apps
+  use the most. Turn off Native for some of those apps and save again.
+  See [Work profiles](work-profiles.md).
 - **Defeat a game's own anti-cheat.** Hiding a VPN from the very game you're
   playing to get past its checks is a different matter, and not something VPN
   Hide promises — see [Game accelerators](game-accelerators.md).
 
 ## Routing is a separate choice
 
-Targets can be inside or outside the tunnel. VPN Hide changes the local view,
-not your VPN client's routing rules or the public IP. Start with the roles you
-need, check the target's actual behavior, and undo a change if it breaks a feature.
-See [Direct or through the tunnel](split-tunneling.md).
+Targets can be inside or outside the tunnel. VPN Hide does not configure the
+VPN client's routing policy, but Java hooks can change the network returned to
+an app. An app binding to that network may connect directly if Android and VPN
+policy permit bypass. Hiding checks do not verify tunnel retention.
+See [Direct access or through the tunnel](split-tunneling.md) and
+[Security and privacy](security-and-privacy.md).

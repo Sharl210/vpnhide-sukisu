@@ -19,21 +19,8 @@ import dev.okhsunrog.vpnhide.debug.RootShellDiag
 import dev.okhsunrog.vpnhide.debug.VPNHIDE_STATE_SCHEMA
 import dev.okhsunrog.vpnhide.debug.VpnHideState
 import dev.okhsunrog.vpnhide.debug.toJson
-import dev.okhsunrog.vpnhide.diagnostics.CheckResults
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticAttemptInfo
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticEligibility
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticGate
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticMeasurementInfo
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticSnapshotInfo
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticStage
-import dev.okhsunrog.vpnhide.diagnostics.DiagnosticSummaryInfo
-import dev.okhsunrog.vpnhide.diagnostics.EvidenceConclusion
-import dev.okhsunrog.vpnhide.diagnostics.MeasurementApplicability
-import dev.okhsunrog.vpnhide.diagnostics.MeasurementEvidence
-import dev.okhsunrog.vpnhide.diagnostics.RoutingReadInfo
-import dev.okhsunrog.vpnhide.diagnostics.RunOutcome
-import dev.okhsunrog.vpnhide.diagnostics.SelfRouting
-import dev.okhsunrog.vpnhide.diagnostics.buildDiagnosticReport
+import dev.okhsunrog.vpnhide.diagnostics.PortsAttemptInfo
+import dev.okhsunrog.vpnhide.settings.CoreInstallMethod
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,10 +37,9 @@ import java.io.File
  * classes currently say.
  *
  * So the shape is frozen here. When this test fails, the change is real: refresh
- * the golden with `-DupdateGolden=true`, and if the change removes/renames a
- * field or alters its meaning, bump [VPNHIDE_STATE_SCHEMA] and add a row to the
- * history table in docs/debug-bundle.md. A pure addition needs no bump — only
- * the refreshed golden.
+ * the golden with `UPDATE_GOLDEN=1`, bump [VPNHIDE_STATE_SCHEMA] for the exported
+ * serializable model change and add a row to the history table in
+ * docs/debug-bundle.md, following the module's AGENTS.md contract.
  */
 class BundleSchemaGoldenTest {
     private val golden = File("src/test/resources/bundle/state_golden.json")
@@ -115,28 +101,22 @@ internal fun sampleBundleState(): VpnHideState {
             kpm = ModuleState.NotInstalled,
             zygisk = ModuleState.Installed(version = "1.2.5", active = false, runtimeCheckable = true),
         )
-    val report =
-        buildDiagnosticReport(
-            gate = DiagnosticGate.ROUTED,
-            results = CheckResults(native = emptyList()),
-            backend = displayNativeBackend(backends),
-            lsposedActive = true,
-            complete = true,
-        )
     return VpnHideState(
         generatedAt = "2026-08-22T12:00:00+0300",
         captureKind = "debug",
-        app = AppInfo("dev.okhsunrog.vpnhide", "1.2.5 (10205)"),
-        device = DeviceInfo("Google", "Pixel 8 Pro", "17", 36, listOf("arm64-v8a")),
+        app = AppInfo("dev.okhsunrog.vpnhide", "1.2.5 (10205)", CoreInstallMethod.DIRECT_ROOT),
+        device = DeviceInfo("Google", "Pixel 8 Pro", "17", 36, listOf("arm64-v8a"), pageSizeBytes = 4096L),
         selfNeedsRestart = false,
-        gate = report.gate,
-        selfTestRunId = 4,
-        diagnostics = sampleDiagnosticSummary(),
-        nativeVerdict = report.nativeVerdict,
-        javaVerdict = report.javaVerdict,
-        report = report,
+        gate = null,
+        selfTestRunId = null,
+        diagnostics = null,
+        autonomousDiagnostics = sampleAutonomousDiagnosticInfo(),
+        nativeStatus = sampleNativeStatus(boot = sampleBoot()),
+        nativeVerdict = null,
+        javaVerdict = null,
+        report = null,
         backends = backends,
-        activeBackend = displayNativeBackend(backends),
+        activeBackend = DisplayNativeBackend(NativeBackendId.Kmod, kmod),
         ports = ModuleState.NotInstalled,
         kmodLoadStatus = null,
         dashboard = sampleDashboard(kmod, backends),
@@ -207,75 +187,166 @@ private fun sampleDashboard(
         kpm = ModuleState.NotInstalled,
         zygisk = backends.zygisk,
         lsposed = LsposedState.Active(version = "1.2.5", targetCount = 3),
+        core = CoreDashboardData(health = CoreHealth.Ready, installedVersion = "2.0.2", runningVersion = "2.0.0"),
         ports = ModuleState.NotInstalled,
         nativeTargetCount = 3,
         portsTargetCount = 0,
-        nativeBackend = displayNativeBackend(backends),
-        nativeInstallRecommendation = null,
-        kmodLoadStatus = null,
-        protection = ProtectionCheck.Blocked(DiagnosticGate.VPN_OFF),
+        nativeBackend = DisplayNativeBackend(NativeBackendId.Kmod, kmod),
+        protection = ProtectionCheck.Autonomous(sampleAutonomousDiagnosticInfo()),
         messages = emptyList(),
-    )
-
-/**
- * The presentation block with every optional field set: a run in flight, a
- * failed later attempt and an older complete measurement whose conditions
- * changed since, so the golden pins each nested shape and every enum wire name.
- */
-private fun sampleDiagnosticSummary(): DiagnosticSummaryInfo =
-    DiagnosticSummaryInfo(
-        eligibility = DiagnosticEligibility.Eligible,
-        activeRunId = 5,
-        activeStage = DiagnosticStage.Core,
-        lastAttempt = DiagnosticAttemptInfo(4, RunOutcome.Failed, TransitionFailure.ExecutionFailed, eligibility = null),
-        measurement =
-            DiagnosticMeasurementInfo(
-                runId = 3,
-                startedAt = 1_755_856_800_000,
-                endedAt = 1_755_856_802_000,
-                completed = true,
-                interrupted = false,
-                observationId = 7,
-            ),
-        applicability = MeasurementApplicability.Changed,
-        evidence =
-            MeasurementEvidence(
-                hidden = 9,
-                systemBlocked = 1,
-                nothingToLeak = 2,
-                leaks = 0,
-                notMeasured = 0,
-                notRun = 0,
-                uncoveredLeaks = 0,
-                conclusion = EvidenceConclusion.NoObservedLeak,
-            ),
-        currentSuccess = false,
-        probeUnavailable = true,
-        lastKnownRouting = SelfRouting.VpnOff,
-        routingRead = RoutingReadInfo(ReadReason.Transition, pendingMs = 820),
-        snapshot = DiagnosticSnapshotInfo(12, 9, 3, true, 8, 4, 2),
     )
 
 private fun sampleBeforeCapture(): BeforeCaptureInfo =
     BeforeCaptureInfo(
         observedAt = "2026-08-22T11:59:59+0300",
-        diagnostics = sampleDiagnosticSummary(),
+        diagnostics = null,
+        autonomousDiagnostics = sampleAutonomousDiagnosticInfo().copy(current = false),
         protection = null,
         messages =
             listOf(
                 DashboardMessage(
                     DashboardMessageSeverity.WARNING,
-                    "Update module",
-                    reason =
-                        DashboardIssue
-                            .ModuleVersionMismatch(
-                                ModuleMismatch(FlashableModuleKind.Kmod, "1.2.0", "1.3.0"),
-                                null,
-                                null,
-                            ).toReason(),
+                    "Restart to load the updated hooks",
+                    reason = DashboardIssue.LsposedVersionMismatch("1.2.0", "1.3.0", degraded = false).toReason(),
                     presentationLanguage = "en",
                 ),
             ),
         pendingOperationIds = listOf(7),
         operationRechecking = true,
+    )
+
+private fun sampleDelivery() =
+    mapOf(
+        "native" to PolicyDeliveryInfo("restart_required", restart = "device"),
+        "ports_ipv4" to PolicyDeliveryInfo("applied"),
+        "ports_ipv6" to PolicyDeliveryInfo("failed", reason = "firewall_rejected"),
+    )
+
+internal fun sampleAutonomousDiagnosticInfo(): dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticInfo {
+    val proven = listOf("ioctl_flags", "ioctl_mtu", "getifaddrs", "netlink_links", "framework_capabilities")
+    return dev.okhsunrog.vpnhide.diagnostics.AutonomousDiagnosticInfo(
+        availability = "published",
+        current = true,
+        sourceEpoch = 9,
+        sourceConfigRevision = 3,
+        sourceSequence = 12,
+        connectionGeneration = 1,
+        snapshotRevision = 14,
+        rootObservationId = 9,
+        rootGeneration = 3,
+        rootJoined = true,
+        rootSourceEpoch = 9,
+        rootSourceSequence = 12,
+        rootSourceConnectionGeneration = 1,
+        rootSourceConfigRevision = 3,
+        selectedBackend = "kmod",
+        appliedBackend = "kmod",
+        mutationHeld = false,
+        heldResources = emptyList(),
+        delivery = sampleDelivery(),
+        portsAttempt = PortsAttemptInfo("boot", 2, true, "IPv6 rejected", 1),
+        run = sampleAutonomousRun(),
+        assessment =
+            dev.okhsunrog.vpnhide.diagnostics.AutonomousAssessmentInfo(
+                phase = "finished",
+                verdict = "leaked",
+                nativeVerdict = uniffi.vpnhide_core_ffi.CoreDiagnosticVerdict.UNVERIFIED,
+                frameworkVerdict = uniffi.vpnhide_core_ffi.CoreDiagnosticVerdict.LEAKED,
+                checks =
+                    sampleRequiredChecks().map { check ->
+                        val outcome =
+                            when (check) {
+                                in proven -> "proven"
+                                "framework_networks" -> "leaked"
+                                else -> "unverified"
+                            }
+                        dev.okhsunrog.vpnhide.diagnostics.AutonomousCheckInfo(
+                            check = check,
+                            outcome = outcome,
+                            androidAccessDenied = false,
+                            reason =
+                                if (outcome == "unverified") {
+                                    kotlinx.serialization.json.Json
+                                        .parseToJsonElement("""{"kind":"evidence_unavailable"}""")
+                                } else {
+                                    null
+                                },
+                        )
+                    },
+                nativeControls = emptyList(),
+                frameworkControls = listOf("probe_unavailable"),
+                reuseBlockers = emptyList(),
+                failure = null,
+                cleanupConfirmed = null,
+            ),
+    )
+}
+
+private fun sampleRequiredChecks() =
+    listOf(
+        "ioctl_flags",
+        "ioctl_mtu",
+        "getifaddrs",
+        "netlink_links",
+        "ioctl_addresses",
+        "bind_to_device",
+        "netlink_addresses",
+        "netlink_routes",
+        "netlink_rules",
+        "proc_routes",
+        "proc_interfaces",
+        "sys_interfaces",
+        "framework_networks",
+        "framework_default_network",
+        "framework_capabilities",
+        "framework_link_properties",
+        "framework_legacy_info",
+        "framework_callbacks",
+        "framework_pending_intent",
+    )
+
+private fun sampleFrameworkAttribution() =
+    dev.okhsunrog.vpnhide.diagnostics.AutonomousFrameworkAttributionInfo(
+        99,
+        9,
+        "boot-1",
+        10041,
+        2345,
+        15000,
+        100,
+        320,
+        "c".repeat(64),
+        "d".repeat(64),
+    )
+
+private fun sampleAutonomousRun() =
+    dev.okhsunrog.vpnhide.diagnostics.AutonomousRunInfo(
+        session = 99,
+        coreEpoch = 9,
+        bootId = "boot-1",
+        policySha256 = "a".repeat(64),
+        runtimeSha256 = "b".repeat(64),
+        platformSha256 = "e".repeat(64),
+        contract = 3,
+        stale = false,
+        frameworkAttribution =
+            sampleFrameworkAttribution(),
+        routes =
+            dev.okhsunrog.vpnhide.diagnostics.AutonomousNativeReadInfo(
+                provenChecks = listOf("libc.netlink_ipv4", "libc.rule_ipv4"),
+                leakedChecks = listOf("syscall.proc_ipv6"),
+                controls = listOf("probe_unavailable"),
+            ),
+    )
+
+private fun sampleBoot() =
+    NativeBootStatus(
+        bootId = "boot-1",
+        decidedAtMs = 1,
+        outcome = NativeBootOutcome.Selected(NativeBackendId.Builtin, NativeSelectionMode.Adopted, false),
+        installed = emptyList(),
+        live = listOf(NativeBackendId.Builtin),
+        staged = emptyList(),
+        kmod = null,
+        zygiskTargets = ZygiskTargetsState.NotInstalled,
     )

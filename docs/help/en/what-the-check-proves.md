@@ -1,52 +1,42 @@
 # What the self-test checks
 
-The **Diagnostics** screen runs VPN Hide's own checks: for each detection vector
-it compares what a target app would see against the real, root-observed state.
-If the app-side view no longer shows the VPN while root still does, that vector
-is **hidden**.
+Core creates temporary test objects and checks what a protected test process
+can see. For example, the test can check that an ordinary interface remains
+visible while the test VPN interface is hidden. You can leave your VPN off
+or keep VPN Hide outside the tunnel.
 
-## What a pass means
+The Dashboard shows the latest result. Tap **Checks** to see individual
+results and **Retry** to request another run. You can close the screen.
+Tap **Java** or **Core** for component details. **Ready to use** means the
+self-test passed and you still need to choose apps in **Hiding**.
 
-A passing run means the hiding layers are actually working on your device, for
-the vectors tested. Because the checks measure the same hooks that hide the VPN
-from your target apps — the same code path, not a weaker stand-in — a pass is a
-real signal that hiding works, which is exactly why the Dashboard can say
-"VPN hidden".
+Opening the app, editing another app’s settings or switching logging on and
+off does not request another test. Core runs it again when the backend or
+the set of checks changes.
 
-## What it needs to run
+## What evidence proves
 
-- A **VPN must be up** — otherwise there's nothing to hide, and the checks have
-  nothing to measure.
-- **VPN Hide must be routed through that VPN.** If it isn't (some app-specific
-  VPNs and game accelerators only route selected apps), the app-side probe
-  wouldn't see the VPN even without hiding, so the check can't run. The screen
-  says so; it's a state to fix, not a failure.
+A check needs a valid comparison. An empty answer alone cannot establish
+success. A timeout in another check does not erase an observed leak.
+The expected checks depend on the backend, Android version and enabled
+features. A run can cover Java and Ports without testing a native backend.
+See [Result meanings](check-result-meanings.md).
 
-## What it does not prove
+The network list, capabilities and link properties have separate results.
+The list check also asks Android for a VPN network by type. The capabilities
+check looks for a VPN-specific object even when the flags look ordinary.
+The default network check compares the active network reported by the
+legacy and modern Android APIs. An inactive VPN in the list of supported
+network types is normal.
+The test checks the NOT_VPN flag and the routes on two test networks.
+For each of these networks it compares callback data with direct responses
+from Android. A mismatch means the answers disagree. The details distinguish
+this from seeing a test VPN signal. Your actual routes stay unchanged.
 
-A pass doesn't guarantee a *specific* third-party app will accept you. An app can
-still refuse for other reasons — a server-side check on your exit
-IP, an installed-app scan you haven't covered, or a result it cached before you
-saved. See [A third-party tester still finds the VPN](tester-finds-vpn.md).
+## Scope and limits
 
-## Scope of the evidence
-
-The probes run as VPN Hide, not inside your bank or detector. Per-app hook settings,
-UID/profile routing, API choice and callback timing can differ. Passing does not
-rule out a bug affecting another app. Test that app after Save and force-stop,
-and include its reproduction steps in a report if it still detects the VPN.
-
-A steady-state callback probe also cannot certify every Wi-Fi/mobile/offline
-transition or every combination of callback registrations. Those require separate
-transition tests. For current, retained and interrupted results, see
-[Result meanings](check-result-meanings.md).
-
-## Why the check count isn't the hook count
-
-The Diagnostics list has more entries than the backend has hooks (for example
-15 native checks against 10–11 logical kernel hook IDs with the optional
-filesystem group disabled). That's expected: a check is a *way
-an app could detect the VPN*, and one hook often covers several of them, while
-some checks are covered by the kernel or SELinux with no hook at all. The
-self-test measures each vector's outcome, not one probe per hook. The hook count
-lives on the [Statistics](statistics.md) screen.
+A successful result applies to the tested process and configuration.
+Verify that you selected the intended app and saved your changes. A running
+app may still be using earlier settings. The test does not check the route
+or public IP of another app. If an app still refuses to work, include its
+version and steps to reproduce in a [report](collect-report.md).

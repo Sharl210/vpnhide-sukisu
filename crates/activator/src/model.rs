@@ -1,18 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use vpnhide_protocol::Target;
 use vpnhide_protocol::format_config;
-use vpnhide_protocol::hook_ids::{
-    BUILTIN_HOOK_MASK, Hook, KERNEL_HOOK_MASK, KMOD_HOOK_MASK, KPM_HOOK_MASK, ZYGISK_HOOK_MASK,
-};
+use vpnhide_protocol::hook_ids::Hook;
 
 use crate::ports::build_ports_ruleset;
-use crate::{
-    APP_PACKAGE, MAX_NATIVE_TARGETS, NO_DEFAULT_MASK, PER_USER_RANGE, PM_READY_ATTEMPTS,
-    PORTS_CHAIN4, PORTS_CHAIN6, PmReadyWait, Result, has_native_targets, has_ports_targets,
-    is_app_uid, pm_list_packages, pm_list_users, wait_for_pm_ready,
-};
+use crate::{NO_DEFAULT_MASK, PORTS_CHAIN4, PORTS_CHAIN6, Result, has_native_targets, is_app_uid};
 
 pub const OPTIONAL_FEATURE_FILESYSTEM_IFACE_PATHS: &str = Hook::FilesystemIfacePaths.name();
 
@@ -112,140 +105,10 @@ fn default_port_protocol() -> PortProtocol {
     PortProtocol::Both
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum NativeSelection {
-    Enabled(bool),
-    Hooks(Vec<String>),
-    Detailed(NativeSelectionDetail),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct NativeSelectionDetail {
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub kernel: Option<Vec<String>>,
-    #[serde(default)]
-    pub zygisk: Option<Vec<String>>,
-}
-
-impl Default for NativeSelection {
-    fn default() -> Self {
-        Self::Enabled(false)
-    }
-}
-
-fn default_enabled() -> bool {
-    true
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NativeHookFamily {
-    Kmod,
-    Kpm,
-    Builtin,
-    Zygisk,
-}
-
-impl NativeHookFamily {
-    fn full_set(self) -> HookSet {
-        match self {
-            NativeHookFamily::Kmod => HookSet::from_bits(KERNEL_HOOK_MASK | KMOD_HOOK_MASK),
-            NativeHookFamily::Kpm => HookSet::from_bits(KERNEL_HOOK_MASK | KPM_HOOK_MASK),
-            NativeHookFamily::Builtin => HookSet::from_bits(KERNEL_HOOK_MASK | BUILTIN_HOOK_MASK),
-            NativeHookFamily::Zygisk => HookSet::from_bits(ZYGISK_HOOK_MASK),
-        }
-    }
-
-    /// True for backends with no separate loader ABI (no insmod module param,
-    /// no ensure_loaded): the optional filesystem hook must be gated in the
-    /// projected mask itself, because there is no load-time gate behind it.
-    /// The .ko (module_param) and KPM (ensure_loaded) gate at load, so their
-    /// mask may carry the bit unconditionally; the compiled-in built-in driver
-    /// and zygisk cannot, so their mask is the only gate.
-    fn filesystem_gated_in_mask(self) -> bool {
-        matches!(self, NativeHookFamily::Builtin | NativeHookFamily::Zygisk)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HookSet(u32);
-
-impl HookSet {
-    const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    fn from_names(names: &[String]) -> Self {
-        names
-            .iter()
-            .filter_map(|name| Hook::from_name(name))
-            .fold(Self::default(), |hooks, hook| hooks.with(hook))
-    }
-
-    const fn with(self, hook: Hook) -> Self {
-        Self(self.0 | hook.bit())
-    }
-
-    const fn without(self, hook: Hook) -> Self {
-        Self(self.0 & !hook.bit())
-    }
-
-    const fn restricted_to(self, owner: Self) -> Self {
-        Self(self.0 & owner.0)
-    }
-
-    fn merge(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-
-    const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    const fn bits(self) -> u32 {
-        self.0
-    }
-}
-
-impl NativeSelection {
-    pub(crate) fn hooks(&self, family: NativeHookFamily) -> Option<HookSet> {
-        match self {
-            NativeSelection::Enabled(false) => None,
-            NativeSelection::Enabled(true) => Some(family.full_set()),
-            NativeSelection::Hooks(names) => {
-                if names.is_empty() {
-                    return None;
-                }
-                let hooks = match family {
-                    NativeHookFamily::Kmod | NativeHookFamily::Kpm | NativeHookFamily::Builtin => {
-                        HookSet::from_names(names).restricted_to(family.full_set())
-                    }
-                    NativeHookFamily::Zygisk => family.full_set(),
-                };
-                (!hooks.is_empty()).then_some(hooks)
-            }
-            NativeSelection::Detailed(detail) => {
-                if !detail.enabled {
-                    return None;
-                }
-                let selected = match family {
-                    NativeHookFamily::Kmod | NativeHookFamily::Kpm | NativeHookFamily::Builtin => {
-                        &detail.kernel
-                    }
-                    NativeHookFamily::Zygisk => &detail.zygisk,
-                };
-                let Some(names) = selected else {
-                    return Some(family.full_set());
-                };
-                let hooks = HookSet::from_names(names).restricted_to(family.full_set());
-                (!hooks.is_empty()).then_some(hooks)
-            }
-        }
-    }
-}
+pub use vpnhide_native_policy::{
+    CapacityPackage, NativeCapacityExceeded, NativeHookFamily, NativeSelection,
+    NativeSelectionDetail,
+};
 
 fn schema_version() -> u32 {
     1
@@ -277,23 +140,94 @@ pub struct PackageUidMap {
 }
 
 impl PackageUidMap {
-    pub fn from_pm() -> Result<Self> {
-        Self::from_pm_with_wait(PmReadyWait::Bounded(PM_READY_ATTEMPTS))
+    /// The platform package is present before the UI is installed. Keep
+    /// accepting the app itself on devices where the platform row is hidden.
+    pub(crate) fn owner_ready(&self) -> bool {
+        self.owner_uid("android").is_some() || self.owner_uid(crate::APP_PACKAGE).is_some()
     }
 
-    fn from_pm_with_wait(wait: PmReadyWait) -> Result<Self> {
-        wait_for_pm_ready(wait)?;
-        let users_output = pm_list_users()?;
-        let user_ids = parse_pm_user_ids(&users_output);
-        if user_ids.is_empty() {
-            return Err("PackageManager returned no Android users".into());
-        }
+    /// The diagnostic service runs in Android user 0, even when the same
+    /// package is also installed in a secondary profile.
+    pub fn owner_uid(&self, name: &str) -> Option<u32> {
+        self.uids_for(name)
+            .iter()
+            .copied()
+            .find(|uid| *uid < crate::PER_USER_RANGE)
+    }
 
-        let mut packages = BTreeMap::<String, Vec<u32>>::new();
-        for user_id in user_ids {
-            let user = user_id.to_string();
-            let stdout = pm_list_packages(&["list", "packages", "-U", "--user", user.as_str()])?;
-            merge_pm_packages(&mut packages, parse_pm_packages(&stdout));
+    pub fn packages(&self) -> &BTreeMap<String, Vec<u32>> {
+        &self.packages
+    }
+
+    /// One observation. Only the boot thread may wait for Android to become ready.
+    pub fn from_pm() -> Result<Self> {
+        Self::inventory(|args| {
+            let output = crate::output_with_timeout(
+                crate::package_command().args(args),
+                crate::CHILD_COMMAND_TIMEOUT,
+            )?;
+            if !output.status.success() {
+                return Err(format!("cmd package exited with {}", output.status).into());
+            }
+            Ok(String::from_utf8(output.stdout)?)
+        })
+    }
+
+    /// One complete multi-user observation with an aggregate request budget.
+    /// No boot-readiness wait belongs on an interactive preparation path.
+    pub fn from_pm_before(
+        deadline: std::time::Instant,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        Self::inventory(|args| {
+            if cancelled() {
+                return Err("PackageManager observation cancelled".into());
+            }
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or("PackageManager observation deadline")?;
+            let mut command = crate::package_command();
+            command.args(args);
+            let captured = crate::capture_command(
+                &mut command,
+                None,
+                remaining.min(std::time::Duration::from_secs(2)),
+                4 * 1024 * 1024,
+            )?;
+            if cancelled()
+                || captured.timed_out
+                || captured.truncated
+                || !captured.output.status.success()
+            {
+                return Err("PackageManager inventory incomplete".into());
+            }
+            Ok(String::from_utf8(captured.output.stdout)?)
+        })
+    }
+
+    fn inventory(run: impl Fn(&[&str]) -> Result<String>) -> Result<Self> {
+        let users = parse_pm_user_ids(
+            &run(&["list", "users"]).map_err(|e| format!("listing Android users: {e}"))?,
+        );
+        if users.is_empty() || users.len() > 128 || !users.contains(&0) {
+            return Err("PackageManager user inventory incomplete".into());
+        }
+        let mut packages = BTreeMap::new();
+        for user in users {
+            let text = run(&["list", "packages", "-U", "--user", &user.to_string()])
+                .map_err(|e| format!("listing packages for user {user}: {e}"))?;
+            let parsed = parse_pm_packages(&text);
+            if parsed.packages.is_empty()
+                || parsed
+                    .packages
+                    .values()
+                    .flatten()
+                    .any(|uid| uid / crate::PER_USER_RANGE != user)
+                || (user == 0 && !parsed.owner_ready())
+            {
+                return Err("PackageManager profile inventory incomplete".into());
+            }
+            merge_pm_packages(&mut packages, parsed);
         }
         Ok(Self { packages })
     }
@@ -304,35 +238,12 @@ impl PackageUidMap {
 }
 
 pub fn parse_pm_packages(output: &str) -> PackageUidMap {
-    let mut packages = BTreeMap::<String, Vec<u32>>::new();
-    for line in output.lines() {
-        let mut pkg: Option<&str> = None;
-        let mut uid_csv: Option<&str> = None;
-        for token in line.split_whitespace() {
-            if let Some(rest) = token.strip_prefix("package:") {
-                pkg = Some(rest);
-            } else if let Some(rest) = token.strip_prefix("uid:") {
-                uid_csv = Some(rest);
-            }
-        }
-        let (Some(pkg_token), Some(uid_csv)) = (pkg, uid_csv) else {
-            continue;
-        };
-        let pkg = pkg_token
-            .rsplit_once('=')
-            .map_or(pkg_token, |(_, package)| package);
-        let uids = uid_csv
-            .split(',')
-            .filter_map(|s| s.parse::<u32>().ok())
-            .collect::<Vec<_>>();
-        if !uids.is_empty() {
-            let existing = packages.entry(pkg.to_owned()).or_default();
-            existing.extend(uids);
-            existing.sort_unstable();
-            existing.dedup();
-        }
+    PackageUidMap {
+        // A rejected oversized observation cannot authorize any UID. Production
+        // readiness validates the owner and per-profile coverage.
+        packages: vpnhide_native_policy::package_inventory::parse_uid_map(output)
+            .unwrap_or_default(),
     }
-    PackageUidMap { packages }
 }
 
 pub fn parse_pm_user_ids(output: &str) -> Vec<u32> {
@@ -359,14 +270,15 @@ fn merge_pm_packages(destination: &mut BTreeMap<String, Vec<u32>>, source: Packa
 
 pub fn parse_canonical(json: &str) -> Result<CanonicalConfig> {
     let cfg: CanonicalConfig = serde_json::from_str(json)?;
-    if cfg.version > schema_version() {
-        return Err(format!("unsupported vpnhide config version {}", cfg.version).into());
-    }
-    validate_port_policies(&cfg)?;
+    validate_projection(&cfg)?;
     Ok(cfg)
 }
 
-fn validate_port_policies(cfg: &CanonicalConfig) -> Result<()> {
+/// Check the same version and explicit ranges for disk and typed inputs.
+pub fn validate_projection(cfg: &CanonicalConfig) -> Result<()> {
+    if cfg.version > schema_version() {
+        return Err(format!("unsupported vpnhide config version {}", cfg.version).into());
+    }
     for (pkg, app) in &cfg.apps {
         let Some(policy) = &app.port_policy else {
             continue;
@@ -387,120 +299,57 @@ fn validate_port_policies(cfg: &CanonicalConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn project_native(json: &str) -> Result<String> {
-    project_native_with_pm_wait(
-        json,
-        NativeHookFamily::Kpm,
-        PmReadyWait::Bounded(PM_READY_ATTEMPTS),
-    )
-}
-
-pub(crate) fn project_native_with_pm_wait(
-    json: &str,
+/// Resolve live package IDs only when the selected family needs them.
+pub fn project_native_from_config(
+    cfg: &CanonicalConfig,
     family: NativeHookFamily,
-    wait: PmReadyWait,
 ) -> Result<String> {
-    let cfg = parse_canonical(json)?;
-    if !has_native_targets(&cfg, family) {
+    if !has_native_targets(cfg, family) {
         return Ok(format_config(cfg.debug, NO_DEFAULT_MASK, &[]));
     }
-    let resolver = PackageUidMap::from_pm_with_wait(wait)?;
+    let resolver = PackageUidMap::from_pm()?;
     Ok(project_native_with_resolver_for_family(
-        &cfg, &resolver, family,
-    ))
+        cfg, &resolver, family,
+    )?)
 }
 
-pub(crate) fn project_native_with_resolver_for_family(
+/// Use the same pure projector that the app's local preview links.
+#[cfg(test)]
+pub(crate) fn native_target_set(
     cfg: &CanonicalConfig,
     resolver: &PackageUidMap,
     family: NativeHookFamily,
-) -> String {
-    let filesystem_enabled = cfg
-        .settings
-        .optional_features
-        .contains(OPTIONAL_FEATURE_FILESYSTEM_IFACE_PATHS);
-    let mut by_uid = BTreeMap::<u32, HookSet>::new();
-    for (pkg, app) in &cfg.apps {
-        let Some(mut hooks) = app.native.hooks(family) else {
-            continue;
-        };
-        // The .ko (module_param) and KPM (ensure_loaded) gate the optional
-        // filesystem hook at load time, so their projected mask may carry the
-        // bit unconditionally; runtime status reports the installed capability.
-        // Backends with no separate loader ABI — zygisk (per-process mask) and
-        // the compiled-in built-in driver (CONFIG_VPNHIDE_FS_HIDING=y, gated
-        // only by the runtime mask) — have no load-time gate, so the toggle
-        // must be projected into the mask itself, else it can never turn off.
-        if family.filesystem_gated_in_mask() && !filesystem_enabled {
-            hooks = hooks.without(Hook::FilesystemIfacePaths);
-            if hooks.is_empty() {
-                continue;
-            }
-        }
-        // The APK is intentionally single-owner: only its main-profile copy
-        // may manage the shared config. Keep its mandatory self target just as
-        // singular here. An accidentally installed work/clone-profile copy is
-        // blocked at startup and must not consume another backend slot.
-        if pkg == APP_PACKAGE {
-            if let Some(uid) = resolver
-                .uids_for(pkg)
-                .iter()
-                .copied()
-                .find(|uid| *uid < PER_USER_RANGE && is_app_uid(*uid))
-            {
-                by_uid
-                    .entry(uid)
-                    .and_modify(|existing| existing.merge(hooks))
-                    .or_insert(hooks);
-            }
-            continue;
-        }
-        for uid in resolver.uids_for(pkg) {
-            // Below the app range a uid is not an app but a platform identity
-            // shared by many components — a package declaring sharedUserId
-            // "android.uid.system" resolves to 1000, the same uid as
-            // system_server. Since UID is the targeting key, listing one would
-            // mean "hide from everything running as 1000", which is how a
-            // device ends up believing it has no route. This is NOT the same
-            // set as FLAG_SYSTEM: vendor-preinstalled apps keep ordinary 10xxx
-            // uids and stay targetable. `project_ports_with_resolver` has
-            // filtered the same way from the start; the native path had not.
-            // Both kernel backends enforce it too, so this is the polite half.
-            if !is_app_uid(*uid) {
-                continue;
-            }
-            by_uid
-                .entry(*uid)
-                .and_modify(|existing| existing.merge(hooks))
-                .or_insert(hooks);
-        }
-    }
-    // `by_uid` is a BTreeMap, so iteration is ascending by UID; truncating would
-    // silently drop the highest-UID (typically most-recently-installed) apps with
-    // no diagnostic. Warn so a user with more native targets than the backend can
-    // hold learns their protection is partial, instead of failing closed silently.
-    if by_uid.len() > MAX_NATIVE_TARGETS {
-        eprintln!("{}", native_target_capacity_warning(by_uid.len()));
-    }
-    let targets = by_uid
-        .into_iter()
-        .take(MAX_NATIVE_TARGETS)
-        .map(|(uid, hooks)| Target {
-            uid,
-            hookmask: hooks.bits(),
-        })
-        .collect::<Vec<_>>();
-    format_config(cfg.debug, NO_DEFAULT_MASK, &targets)
-}
-
-pub(crate) fn native_target_capacity_warning(total: usize) -> String {
-    format!(
-        "vpnhide-warning native_target_cap total={total} cap={MAX_NATIVE_TARGETS} dropped={}",
-        total.saturating_sub(MAX_NATIVE_TARGETS),
+) -> BTreeMap<u32, (vpnhide_native_policy::HookSet, BTreeSet<String>)> {
+    vpnhide_native_policy::native_target_set(
+        cfg.apps.iter().map(|(package, app)| (package, &app.native)),
+        &resolver.packages,
+        family,
+        cfg.settings
+            .optional_features
+            .contains(OPTIONAL_FEATURE_FILESYSTEM_IFACE_PATHS),
     )
 }
 
-pub fn project_native_with_resolver(cfg: &CanonicalConfig, resolver: &PackageUidMap) -> String {
+pub fn project_native_with_resolver_for_family(
+    cfg: &CanonicalConfig,
+    resolver: &PackageUidMap,
+    family: NativeHookFamily,
+) -> std::result::Result<String, NativeCapacityExceeded> {
+    vpnhide_native_policy::project_native(
+        cfg.debug,
+        cfg.apps.iter().map(|(package, app)| (package, &app.native)),
+        &resolver.packages,
+        family,
+        cfg.settings
+            .optional_features
+            .contains(OPTIONAL_FEATURE_FILESYSTEM_IFACE_PATHS),
+    )
+}
+
+pub fn project_native_with_resolver(
+    cfg: &CanonicalConfig,
+    resolver: &PackageUidMap,
+) -> std::result::Result<String, NativeCapacityExceeded> {
     project_native_with_resolver_for_family(cfg, resolver, NativeHookFamily::Kpm)
 }
 
@@ -530,15 +379,6 @@ impl PortUidPolicy {
         self.rules
             .extend(policy.rules.iter().copied().map(PortRule::normalized));
     }
-}
-
-pub(crate) fn project_ports_with_pm_wait(json: &str, wait: PmReadyWait) -> Result<PortsRuleset> {
-    let cfg = parse_canonical(json)?;
-    if !has_ports_targets(&cfg) {
-        return Ok(project_ports_with_resolver(&cfg, &PackageUidMap::default()));
-    }
-    let resolver = PackageUidMap::from_pm_with_wait(wait)?;
-    Ok(project_ports_with_resolver(&cfg, &resolver))
 }
 
 pub fn project_ports_with_resolver(

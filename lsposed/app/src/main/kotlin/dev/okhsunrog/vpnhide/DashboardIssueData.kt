@@ -14,42 +14,6 @@ internal data class DashboardIssueReason(
 @Suppress("CyclomaticComplexMethod", "LongMethod")
 internal fun DashboardIssue.toReason(): DashboardIssueReason =
     when (this) {
-        DashboardIssue.KpmStandaloneInstall -> {
-            DashboardIssueReason("kpm_standalone_install")
-        }
-
-        DashboardIssue.NoNativeBackend -> {
-            DashboardIssueReason("no_native_backend")
-        }
-
-        is DashboardIssue.BetterBackendAvailable -> {
-            DashboardIssueReason("better_backend_available", mapOf("artifact" to artifact))
-        }
-
-        DashboardIssue.NativeConflictKernel -> {
-            DashboardIssueReason("native_conflict_kernel")
-        }
-
-        DashboardIssue.BuiltinCompanionMissing -> {
-            DashboardIssueReason("builtin_companion_missing")
-        }
-
-        DashboardIssue.RedundantKmodWithBuiltin -> {
-            DashboardIssueReason("redundant_kmod_with_builtin")
-        }
-
-        DashboardIssue.MultipleNativeActive -> {
-            DashboardIssueReason("multiple_native_active")
-        }
-
-        DashboardIssue.NativeConflictDeferred -> {
-            DashboardIssueReason("native_conflict_deferred")
-        }
-
-        DashboardIssue.KpmAwaitingSuperkey -> {
-            DashboardIssueReason("kpm_awaiting_superkey")
-        }
-
         DashboardIssue.LsposedNotInstalled -> {
             DashboardIssueReason("lsposed_not_installed")
         }
@@ -82,17 +46,6 @@ internal fun DashboardIssue.toReason(): DashboardIssueReason =
             DashboardIssueReason("lsposed_install_failures", mapOf("detail" to detail))
         }
 
-        is DashboardIssue.ModuleVersionMismatch -> {
-            DashboardIssueReason(
-                "module_version_mismatch",
-                mapOf(
-                    "component" to mismatch.kind.reasonId(),
-                    "moduleVersion" to mismatch.moduleVersion,
-                    "appVersion" to mismatch.appVersion,
-                ),
-            )
-        }
-
         is DashboardIssue.ModuleBroken -> {
             DashboardIssueReason("module_broken", mapOf("artifact" to problem.downloadArtifact.orEmpty()))
         }
@@ -105,10 +58,6 @@ internal fun DashboardIssue.toReason(): DashboardIssueReason =
             DashboardIssueReason("no_targets")
         }
 
-        DashboardIssue.PortsNoObservers -> {
-            DashboardIssueReason("ports_no_observers")
-        }
-
         is DashboardIssue.PortsRulesInactive -> {
             DashboardIssueReason("ports_rules_inactive", mapOf("detail" to failureDetail.orEmpty()))
         }
@@ -116,12 +65,8 @@ internal fun DashboardIssue.toReason(): DashboardIssueReason =
         is DashboardIssue.FilesystemHidingPending -> {
             DashboardIssueReason(
                 "filesystem_hiding_pending",
-                mapOf("enabling" to enabling.toString(), "zygisk" to zygisk.toString()),
+                mapOf("enabling" to enabling.toString()),
             )
-        }
-
-        is DashboardIssue.FilesystemHidingBootError -> {
-            DashboardIssueReason("filesystem_hiding_boot_error", mapOf("detail" to detail))
         }
 
         DashboardIssue.FilesystemHidingSetupError -> {
@@ -140,21 +85,46 @@ internal fun DashboardIssue.toReason(): DashboardIssueReason =
             DashboardIssueReason("selinux_permissive")
         }
 
+        DashboardIssue.StandaloneMigrationRequired -> {
+            DashboardIssueReason("standalone_migration_required")
+        }
+
+        DashboardIssue.ZygiskUnconfirmed -> {
+            DashboardIssueReason("zygisk_unconfirmed")
+        }
+
+        DashboardIssue.ZygiskAppUnconfirmed -> {
+            DashboardIssueReason("zygisk_app_unconfirmed")
+        }
+
+        DashboardIssue.ReZygisk515Android17 -> {
+            DashboardIssueReason("rezygisk_515_android17")
+        }
+
+        DashboardIssue.ZygiskHooksFailed -> {
+            DashboardIssueReason("zygisk_hooks_failed")
+        }
+
+        DashboardIssue.ZygiskLeak -> {
+            DashboardIssueReason("zygisk_leak")
+        }
+
+        DashboardIssue.KpmInventoryUnavailable -> {
+            DashboardIssueReason("kpm_inventory_unavailable")
+        }
+
+        DashboardIssue.KpmManagementUnavailable -> {
+            DashboardIssueReason("kpm_management_unavailable")
+        }
+
+        is DashboardIssue.ObsoleteModulesInstalled -> {
+            DashboardIssueReason("obsolete_modules_installed", mapOf("modules" to moduleIds.joinToString(",")))
+        }
+
         is DashboardIssue.InstalledInMultipleProfiles -> {
             DashboardIssueReason(
                 "installed_in_multiple_profiles",
                 mapOf("count" to profileCount.toString()),
-            )
-        }
-
-        is DashboardIssue.PartialHooks -> {
-            DashboardIssueReason(
-                "partial_hooks",
-                mapOf(
-                    "installed" to installed.toString(),
-                    "expected" to expected.toString(),
-                    "missing" to missing.joinToString(",") { it.hookName },
-                ),
             )
         }
 
@@ -169,10 +139,6 @@ internal fun DashboardIssue.toReason(): DashboardIssueReason =
                 ),
             )
         }
-
-        DashboardIssue.ChecksFailed -> {
-            DashboardIssueReason("checks_failed")
-        }
     }
 
 private fun FlashableModuleKind.reasonId(): String =
@@ -181,5 +147,5 @@ private fun FlashableModuleKind.reasonId(): String =
         FlashableModuleKind.Builtin -> "builtin"
         FlashableModuleKind.Kpm -> "kpm"
         FlashableModuleKind.Zygisk -> "zygisk"
-        FlashableModuleKind.Ports -> "ports"
+        FlashableModuleKind.Core -> "core"
     }

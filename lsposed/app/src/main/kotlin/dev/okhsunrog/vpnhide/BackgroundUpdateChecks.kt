@@ -14,16 +14,22 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
+import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.Worker
 import androidx.work.WorkerParameters
+import dev.okhsunrog.vpnhide.core.CorePaths
 import dev.okhsunrog.vpnhide.settings.AppSettings
 import dev.okhsunrog.vpnhide.settings.SettingsRepository
+import dev.okhsunrog.vpnhide.startup.MainActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import uniffi.vpnhide_core_ffi.AvailableUpdate
+import uniffi.vpnhide_core_ffi.UpdateTarget
+import uniffi.vpnhide_core_ffi.readRunningCoreBuild
 import java.util.concurrent.TimeUnit
 
 private const val TAG = LogTags.UPDATE
@@ -82,69 +88,52 @@ internal fun canPostUpdateNotifications(context: Context): Boolean =
 class BackgroundUpdateCheckWorker(
     appContext: Context,
     params: WorkerParameters,
-) : Worker(appContext, params) {
-    override fun doWork(): Result {
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
         val repository = SettingsRepository(applicationContext)
-        if (!backgroundChecksEnabled(repository)) return Result.success()
+        if (!canPostUpdateNotifications(applicationContext)) return Result.success()
+        val enabled = runCatching { repository.settings.first().backgroundUpdateChecksEnabled }.getOrDefault(false)
+        if (!enabled) return Result.success()
 
-        return when (val result = checkForUpdate(BuildConfig.VERSION_NAME)) {
-            is UpdateCheckResult.Available -> {
-                notifyIfNeeded(applicationContext, repository, result.info)
-                Result.success()
-            }
-
-            UpdateCheckResult.UpToDate -> {
-                Result.success()
-            }
-
-            UpdateCheckResult.Failed -> {
-                Result.success()
-            }
-        }
-    }
-
-    private fun backgroundChecksEnabled(repository: SettingsRepository): Boolean =
-        runCatching {
-            runBlocking {
-                repository.settings.first().backgroundUpdateChecksEnabled
-            }
-        }.getOrDefault(false)
-}
-
-private fun notifyIfNeeded(
-    context: Context,
-    repository: SettingsRepository,
-    info: UpdateInfo,
-) {
-    if (!canPostUpdateNotifications(context)) {
-        VpnHideLog.d(TAG, "Update ${info.latestVersion} available, but notifications are disabled")
-        return
-    }
-    runCatching {
-        runBlocking {
-            if (repository.lastNotifiedUpdateVersion() == info.latestVersion) return@runBlocking
-            if (showUpdateNotification(context, info)) {
-                // Persist through the app's DataStore with a suspend write that
-                // completes before doWork() returns — not SharedPreferences.apply().
-                // The OS can tear this worker's process down the moment work
-                // finishes, dropping a fire-and-forget async write and re-notifying
-                // for the same version on the next run.
-                repository.setLastNotifiedUpdateVersion(info.latestVersion)
+        withContext(Dispatchers.IO) { fetchRelease() }?.use { feed ->
+            val update = CoreSessions.updates.value
+            val runningCore =
+                if (update.current) {
+                    update.state?.coreBuild
+                } else {
+                    readRunningCoreBuild(CorePaths.socket(applicationContext))
+                }
+            // Reuse a known reboot requirement without starting a root probe on a cold job.
+            val module =
+                DashboardCache.current.value
+                    ?.value
+                    ?.modules
+                    ?.ports
+                    ?.state
+            val previous = runCatching { repository.lastNotifiedUpdateVersion() }.getOrElse { return@use }
+            val info = feed.notification(BuildConfig.VERSION_NAME, coreVersionForUpdate(runningCore, module), previous) ?: return@use
+            if (showUpdateNotification(applicationContext, info)) {
+                // Finish the DataStore write before WorkManager can tear down the process.
+                val _ = runCatching { repository.setLastNotifiedUpdateVersion(info.notificationKey) }
             }
         }
+        return Result.success()
     }
 }
 
 @SuppressLint("MissingPermission")
 private fun showUpdateNotification(
     context: Context,
-    info: UpdateInfo,
+    info: AvailableUpdate,
 ): Boolean {
     val localized = ContextCompat.getContextForLanguage(context)
     ensureUpdateNotificationChannel(localized)
     val intent =
-        Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (info.target == UpdateTarget.CORE) {
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(info.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     val pendingIntent =
         PendingIntent.getActivity(
             context,
@@ -157,10 +146,10 @@ private fun showUpdateNotification(
             .Builder(context, UPDATE_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_monochrome)
             .setContentTitle(localized.getString(R.string.update_notification_title))
-            .setContentText(localized.getString(R.string.update_notification_body, info.latestVersion))
+            .setContentText(localized.updateDescription(info))
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    localized.getString(R.string.update_notification_body, info.latestVersion),
+                    localized.updateDescription(info),
                 ),
             ).setContentIntent(pendingIntent)
             .setAutoCancel(true)

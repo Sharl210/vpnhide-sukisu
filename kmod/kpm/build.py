@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build the vpnhide KPM and package it as an installable KernelSU/Magisk
-module zip — single entry point for CI and local builds.
+"""Build the vpnhide KPM as an internal unified-Core assembly input.
+
+Single entry point for CI and local builds; users install the complete Core ZIP.
 
 The `.kpm` is one cross-version relocatable object with reference layouts for
 the explicitly supported Android kernel families (4.9, 4.14, 4.19, 5.4, 5.10,
@@ -29,9 +30,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
 from build_lib import (  # type: ignore[import-not-found]
-    build_activator_bin,
     get_build_version,
     make_zip,
+    stamp,
 )
 
 KPM_FILE = "vpnhide.kpm"
@@ -49,7 +50,6 @@ def main() -> int:
     kpm_dir = Path(__file__).resolve().parent
     kmod_dir = kpm_dir.parent
     repo_root = kmod_dir.parent
-    activator = build_activator_bin(repo_root, "kpm")
     build_version = get_build_version(repo_root)
 
     # Build the .kpm. `make` decides whether anything needs rebuilding; pass
@@ -72,27 +72,21 @@ def main() -> int:
         shutil.rmtree(staging)
     shutil.copytree(kpm_dir / "module", staging)
     shutil.copy(kpm_src, staging / KPM_FILE)
-    shutil.copy(activator, staging / "activator")
-    (staging / "activator").chmod(0o755)
 
     # Stamp the effective build version into the staged module.prop without
     # touching the committed file (keeps PR diffs from churning it).
     module_prop = staging / "module.prop"
     content = module_prop.read_text(encoding="utf-8")
     content = re.sub(r"^version=.*", f"version=v{build_version}", content, flags=re.MULTILINE)
+    # Only the complete Core distribution has an update channel.
+    content = re.sub(r"^updateJson=.*\n?", "", content, flags=re.MULTILINE)
     module_prop.write_text(content, encoding="utf-8")
     print(f"stamped module.prop version=v{build_version}")
-
-    # CI sets UPDATE_JSON_URL so Magisk/KSU knows where to check for updates;
-    # local dev builds leave it unset and ship without updateJson.
-    update_json_url = os.environ.get("UPDATE_JSON_URL")
-    if update_json_url:
-        with module_prop.open("a", encoding="utf-8") as f:
-            f.write(f"updateJson={update_json_url}\n")
 
     out_zip = args.out if args.out else repo_root / "vpnhide-kpm.zip"
     if out_zip.exists():
         out_zip.unlink()
+    stamp(staging, repo_root, "kpm", build_version)
     make_zip(staging, out_zip)
     shutil.rmtree(staging)
 
