@@ -186,9 +186,7 @@ fn control(fd: i32, wire: &str) -> Result<(i32, Vec<u8>)> {
             };
             Ok((result, Vec::new()))
         }
-        Err(failure) => {
-            return Err(error_text(KSU_KPM_CONTROL_OUT, failure));
-        }
+        Err(failure) => Err(error_text(KSU_KPM_CONTROL_OUT, failure)),
     }
 }
 
@@ -229,9 +227,7 @@ pub(crate) fn load(fd: &Arc<OwnedFd>, artifact: &Path, filesystem_hiding: bool) 
     };
     match call(fd.as_raw_fd(), KSU_KPM_LOAD, path.as_ptr() as u64, arg2) {
         Ok(_) => Ok(()),
-        Err(failure) => {
-            return Err(error_text(KSU_KPM_LOAD, failure));
-        }
+        Err(failure) => Err(error_text(KSU_KPM_LOAD, failure)),
     }
 }
 
