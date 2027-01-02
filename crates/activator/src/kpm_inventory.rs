@@ -624,6 +624,7 @@ mod native {
             runtime_present: true,
             driver_unrecognized: false,
             vpnhide_loaded: contains(count, after, list)?,
+            native_suki_control: false,
         })
     }
     pub(super) fn probe(include_next: bool) -> Result<Inventory> {
